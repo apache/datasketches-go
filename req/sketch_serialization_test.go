@@ -19,11 +19,13 @@ package req
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,24 +38,62 @@ import (
 func TestSketchSerializationDeserialization(t *testing.T) {
 	k := 12
 	exact := (nomCapMul * initNumberOfSections * k) - 1
+	positive := func(i, _ int) float32 { return float32(i) }
+	negative := func(i, _ int) float32 { return -float32(i) }
+	mixed := func(i, count int) float32 { return float32(i - count/2 - 1) }
 
 	testCases := []struct {
 		name  string
 		hra   bool
 		count int
+		item  func(i, count int) float32
 	}{
-		{"empty LRA", false, 0},
-		{"empty HRA", true, 0},
-		{"rawItems LRA", false, 4},
-		{"rawItems HRA", true, 4},
-		{"exact LRA", false, exact},
-		{"exact HRA", true, exact},
-		{"estimation LRA", false, 2 * exact},
-		{"estimation HRA", true, 2 * exact},
+		{"empty LRA", false, 0, positive},
+		{"empty HRA", true, 0, positive},
+		{"rawItems LRA", false, 4, positive},
+		{"rawItems HRA", true, 4, positive},
+		{"exact LRA", false, exact, positive},
+		{"exact HRA", true, exact, positive},
+		{"estimation LRA", false, 2 * exact, positive},
+		{"estimation HRA", true, 2 * exact, positive},
+		{"negative rawItems LRA", false, 4, negative},
+		{"negative rawItems HRA", true, 4, negative},
+		{"negative exact LRA", false, exact, negative},
+		{"negative exact HRA", true, exact, negative},
+		{"negative estimation LRA", false, 2 * exact, negative},
+		{"negative estimation HRA", true, 2 * exact, negative},
+		{"mixed rawItems LRA", false, 4, mixed},
+		{"mixed rawItems HRA", true, 4, mixed},
+		{"mixed exact LRA", false, exact, mixed},
+		{"mixed exact HRA", true, exact, mixed},
+		{"mixed estimation LRA", false, 2 * exact, mixed},
+		{"mixed estimation HRA", true, 2 * exact, mixed},
 	}
 	for _, tc := range testCases {
+		newSketch := func(t *testing.T) *Sketch {
+			t.Helper()
+			sk, err := NewSketch(WithK(k), WithHighRankAccuracyMode(tc.hra))
+			assert.NoError(t, err)
+			for i := 1; i <= tc.count; i++ {
+				assert.NoError(t, sk.Update(tc.item(i, tc.count)))
+			}
+			return sk
+		}
+		assertMinMax := func(t *testing.T, sk *Sketch) {
+			t.Helper()
+			if tc.count == 0 {
+				return
+			}
+			minItem, err := sk.MinItem()
+			assert.NoError(t, err)
+			assert.Equal(t, min(tc.item(1, tc.count), tc.item(tc.count, tc.count)), minItem)
+			maxItem, err := sk.MaxItem()
+			assert.NoError(t, err)
+			assert.Equal(t, max(tc.item(1, tc.count), tc.item(tc.count, tc.count)), maxItem)
+		}
+
 		t.Run(tc.name+" MarshalBinary+Decode", func(t *testing.T) {
-			sk1 := newSketchForTest(t, k, tc.hra, tc.count)
+			sk1 := newSketch(t)
 
 			sk1Arr, err := sk1.MarshalBinary()
 			assert.NoError(t, err)
@@ -62,9 +102,10 @@ func TestSketchSerializationDeserialization(t *testing.T) {
 			assert.NoError(t, err)
 
 			assertSketchesEqual(t, sk1, sk2)
+			assertMinMax(t, sk2)
 		})
 		t.Run(tc.name+" Encoder+Decoder", func(t *testing.T) {
-			sk1 := newSketchForTest(t, k, tc.hra, tc.count)
+			sk1 := newSketch(t)
 
 			var buf bytes.Buffer
 			enc := NewEncoder(&buf)
@@ -75,6 +116,7 @@ func TestSketchSerializationDeserialization(t *testing.T) {
 			assert.NoError(t, err)
 
 			assertSketchesEqual(t, sk1, sk2)
+			assertMinMax(t, sk2)
 		})
 	}
 }
@@ -112,6 +154,15 @@ func assertSketchesEqual(t *testing.T, sk1, sk2 *Sketch) {
 	assert.Equal(t, sk1.maxNomSize, sk2.maxNomSize)
 	assert.Equal(t, sk1.numLevels(), sk2.numLevels())
 	assert.Equal(t, sk1.SerializedSizeBytes(), sk2.SerializedSizeBytes())
+
+	// level 0 is unsorted, and decoding raw items re-inserts them (as Java does), which reverses them in HRA mode
+	byItem := func(a, b Item) int {
+		return cmp.Or(cmp.Compare(a.Quantile, b.Quantile), cmp.Compare(a.Weight, b.Weight))
+	}
+	items1, items2 := slices.Collect(sk1.All()), slices.Collect(sk2.All())
+	slices.SortFunc(items1, byItem)
+	slices.SortFunc(items2, byItem)
+	assert.Equal(t, items1, items2)
 }
 
 func TestGenerateGoSnapshots(t *testing.T) {

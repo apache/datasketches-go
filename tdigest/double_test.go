@@ -18,8 +18,10 @@
 package tdigest
 
 import (
+	"cmp"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1151,4 +1153,81 @@ func TestDouble_QuantileLastWeightTwoReturnsMax(t *testing.T) {
 	assert.NoError(t, err)
 	assert.False(t, math.IsNaN(quantile))
 	assert.Equal(t, 20.0, quantile)
+}
+
+func TestDouble_All(t *testing.T) {
+	t.Run("Empty", func(t *testing.T) {
+		d, err := NewDouble(100)
+		assert.NoError(t, err)
+
+		assert.Empty(t, slices.Collect(d.All()))
+	})
+
+	t.Run("Single Value", func(t *testing.T) {
+		d, err := NewDouble(100)
+		assert.NoError(t, err)
+		assert.NoError(t, d.Update(42))
+
+		assert.Equal(t, []Centroid[float64]{{Mean: 42, Weight: 1}}, slices.Collect(d.All()))
+	})
+
+	t.Run("Buffered Values", func(t *testing.T) {
+		d, err := NewDouble(100)
+		assert.NoError(t, err)
+		for i := 9; i >= 0; i-- {
+			assert.NoError(t, d.Update(float64(i)))
+		}
+
+		want := make([]Centroid[float64], 10)
+		for i := range want {
+			want[i] = Centroid[float64]{Mean: float64(i), Weight: 1}
+		}
+		assert.Equal(t, want, slices.Collect(d.All()))
+
+		assert.Len(t, d.buffer, 10, "the sketch itself is not compressed")
+		assert.Empty(t, d.centroids)
+	})
+
+	t.Run("Many Values", func(t *testing.T) {
+		d, err := NewDouble(100)
+		assert.NoError(t, err)
+		const n = 10000
+		for i := 0; i < n; i++ {
+			assert.NoError(t, d.Update(float64(i)))
+		}
+
+		centroids := slices.Collect(d.All())
+		assert.Less(t, len(centroids), n)
+		assert.True(t, slices.IsSortedFunc(centroids, func(a, b Centroid[float64]) int { return cmp.Compare(a.Mean, b.Mean) }))
+		var total uint64
+		for _, c := range centroids {
+			total += c.Weight
+		}
+		assert.Equal(t, d.TotalWeight(), total)
+		minValue, err := d.MinValue()
+		assert.NoError(t, err)
+		maxValue, err := d.MaxValue()
+		assert.NoError(t, err)
+		assert.GreaterOrEqual(t, centroids[0].Mean, minValue)
+		assert.LessOrEqual(t, centroids[len(centroids)-1].Mean, maxValue)
+
+		_, err = d.Quantile(0.5) // compresses the sketch itself
+		assert.NoError(t, err)
+		assert.Equal(t, centroids, slices.Collect(d.All()))
+	})
+
+	t.Run("Stops Early", func(t *testing.T) {
+		d, err := NewDouble(100)
+		assert.NoError(t, err)
+		for i := 0; i < 10; i++ {
+			assert.NoError(t, d.Update(float64(i)))
+		}
+
+		count := 0
+		for range d.All() {
+			count++
+			break
+		}
+		assert.Equal(t, 1, count)
+	})
 }

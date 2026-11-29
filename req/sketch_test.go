@@ -272,6 +272,23 @@ func TestSketchIsEstimationMode(t *testing.T) {
 	assert.True(t, ComputeRSE(sk.K(), 0.5, false, 120) >= 0)
 }
 
+func TestComputeRSE(t *testing.T) {
+	t.Run("Empty", func(t *testing.T) {
+		sk, err := NewSketch(WithHighRankAccuracyMode(true))
+		assert.NoError(t, err)
+
+		assert.Equal(t, 0.0, ComputeRSE(sk.K(), 0.5, true, sk.N()))
+	})
+
+	t.Run("Single Value", func(t *testing.T) {
+		sk, err := NewSketch(WithHighRankAccuracyMode(false))
+		assert.NoError(t, err)
+		assert.NoError(t, sk.Update(1))
+
+		assert.Equal(t, 0.0, ComputeRSE(sk.K(), 0.5, false, sk.N()))
+	})
+}
+
 func TestSketchUpdate(t *testing.T) {
 	t.Run("NaN", func(t *testing.T) {
 		sk, err := NewSketch()

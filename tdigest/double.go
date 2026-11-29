@@ -20,6 +20,7 @@ package tdigest
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"slices"
 	"sort"
@@ -262,6 +263,32 @@ func (d *Double) TotalWeight() uint64 {
 // K returns the compression parameter k
 func (d *Double) K() uint16 {
 	return d.k
+}
+
+// FloatingPoint is the set of types a t-digest can hold.
+type FloatingPoint interface {
+	~float32 | ~float64
+}
+
+// Centroid represents a centroid's mean and the number of values it holds.
+type Centroid[T FloatingPoint] struct {
+	Mean   T
+	Weight uint64
+}
+
+// All returns the centroids in ascending order of mean, with buffered values merged in.
+func (d *Double) All() iter.Seq[Centroid[float64]] {
+	return func(yield func(Centroid[float64]) bool) {
+		tmp := *d
+		tmp.centroids = slices.Clone(d.centroids)
+		tmp.buffer = slices.Clone(d.buffer)
+		tmp.compress()
+		for _, c := range tmp.centroids {
+			if !yield(Centroid[float64]{Mean: c.mean, Weight: c.weight}) {
+				return
+			}
+		}
+	}
 }
 
 // Rank computes the approximate normalized rank of the given value

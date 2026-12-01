@@ -36,14 +36,14 @@ func SuggestNumHashes(confidence float64) (uint8, error) {
 	if confidence < 0 || confidence > 1.0 {
 		return 0, errors.New("confidence must be between 0 and 1.0 (inclusive)")
 	}
-	return uint8(max(1.0, min(math.Ceil(math.Log(1.0/(1.0-confidence))), math.MaxUint8))), nil
+	return uint8(max(1.0, min(math.Ceil(math.Log(1.0/(1.0-confidence))), maxNumHashes))), nil
 }
 
 func checkHeaderValidity(preambleLongs, serVer, familyID byte) error {
 	if preambleLongs != PreambleLongsShort {
 		return fmt.Errorf("possible corruption: preamble longs must be %d: %d", PreambleLongsShort, preambleLongs)
 	}
-	if serVer != SerialVersion1 {
+	if serVer != SerialVersion1 && serVer != SerialVersion2 {
 		return fmt.Errorf("possible corruption: serial version must be %d: %d", SerialVersion1, serVer)
 	}
 	if int(familyID) != internal.FamilyEnum.CountMinSketch.Id {
@@ -55,7 +55,11 @@ func checkHeaderValidity(preambleLongs, serVer, familyID byte) error {
 const (
 	PreambleLongsShort = 2
 	SerialVersion1     = 1
+	SerialVersion2     = 2
 	Null8              = 0
 	Null32             = 0
 	IsEmpty            = 0
 )
+
+// maxNumHashes limits version 2 sketches
+const maxNumHashes = 127

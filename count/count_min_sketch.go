@@ -26,24 +26,31 @@ import (
 	"math"
 	"math/rand"
 
+	"github.com/cespare/xxhash/v2"
+
 	"github.com/apache/datasketches-go/internal"
 )
 
 // Implementation of the CountMin sketch data structure of Cormode and Muthukrishnan.
 // [1] - http://dimacs.rutgers.edu/~graham/pubs/papers/cm-full.pdf
 type CountMinSketch struct {
-	numBuckets  int32 // counter array size for each of the hashing function
-	numHashes   uint8 // number of hashing functions
-	sketchSlice []int64
-	seed        int64
-	totalWeight int64
-	hashSeeds   []int64
+	numBuckets    int32 // counter array size for each of the hashing function
+	numHashes     uint8 // number of hashing functions
+	serialVersion uint8
+	sketchSlice   []int64
+	seed          int64
+	totalWeight   int64
+	hashSeeds     []uint64
 }
 
-// NewCountMinSketch creates an instance of the CounrMin sketch given parameters numHashes, numBuckets and hash seed.
-// The items inserted into the sketch can be arbitrary type, so long as they are hashable via murmurhash.
-// Only update and estimate methods are added for uint64 and string types.
+// NewCountMinSketch creates an instance of the CountMin sketch given parameters numHashes, numBuckets and hash seed.
+// numHashes must be from 1 to 127, and numBuckets at least 3. SuggestNumHashes and SuggestNumBuckets give suitable
+// values for a desired confidence and relative error.
 func NewCountMinSketch(numHashes uint8, numBuckets int32, seed int64) (*CountMinSketch, error) {
+	return newCountMinSketch(numHashes, numBuckets, seed, SerialVersion2)
+}
+
+func newCountMinSketch(numHashes uint8, numBuckets int32, seed int64, serialVersion uint8) (*CountMinSketch, error) {
 	if numBuckets < 3 {
 		return nil, errors.New("using fewer than 3 buckets incurs relative error greater than 1.0")
 	}
@@ -52,26 +59,47 @@ func NewCountMinSketch(numHashes uint8, numBuckets int32, seed int64) (*CountMin
 		return nil, errors.New("number of hashes must be positive")
 	}
 
+	if serialVersion == SerialVersion2 && numHashes > maxNumHashes {
+		return nil, fmt.Errorf("number of hashes must be at most %d: %d", maxNumHashes, numHashes)
+	}
+
 	if int64(numBuckets)*int64(numHashes) >= 1<<30 {
 		return nil, errors.New("these parameters generate a sketch that exceeds 2^30 elements")
 	}
 
-	rng := rand.New(rand.NewSource(seed))
-	hashSeeds := make([]int64, numHashes)
-	for i := range int(numHashes) {
-		hashSeeds[i] = int64(rng.Int()) + seed
+	hashSeeds := make([]uint64, numHashes)
+	if serialVersion == SerialVersion1 {
+		rng := rand.New(rand.NewSource(seed))
+		for i := range int(numHashes) {
+			hashSeeds[i] = uint64(int64(rng.Int()) + seed)
+		}
+	} else {
+		// rowSeed[i] = XXH64(LE64(i), seed)
+		var b [8]byte
+		for i := range int(numHashes) {
+			binary.LittleEndian.PutUint64(b[:], uint64(i))
+			hashSeeds[i] = xxh64(b[:], uint64(seed))
+		}
 	}
 
 	sketchSize := int(numBuckets) * int(numHashes)
 	sketchSlice := make([]int64, sketchSize)
 
 	return &CountMinSketch{
-		numBuckets:  numBuckets,
-		numHashes:   numHashes,
-		sketchSlice: sketchSlice,
-		seed:        seed,
-		hashSeeds:   hashSeeds,
+		numBuckets:    numBuckets,
+		numHashes:     numHashes,
+		serialVersion: serialVersion,
+		sketchSlice:   sketchSlice,
+		seed:          seed,
+		hashSeeds:     hashSeeds,
 	}, nil
+}
+
+func xxh64(b []byte, seed uint64) uint64 {
+	var d xxhash.Digest
+	d.ResetWithSeed(seed)
+	_, _ = d.Write(b)
+	return d.Sum64()
 }
 
 // NewCountMinSketchWithDefaultSeed creates an instance of the CountMin sketch given parameters numHashes and numBuckets,
@@ -104,9 +132,15 @@ func (c *CountMinSketch) isEmpty() bool {
 	return c.totalWeight == 0
 }
 
-func (c *CountMinSketch) hashLocation(item []byte, i int, seed int64) int64 {
-	h1, _ := internal.HashByteArrMurmur3(item, 0, len(item), uint64(seed))
-	bucketIndex := h1 % uint64(c.numBuckets)
+func (c *CountMinSketch) hashLocation(item []byte, i int, seed uint64) int64 {
+	var bucketIndex uint64
+	if c.serialVersion == SerialVersion1 {
+		h1, _ := internal.HashByteArrMurmur3(item, 0, len(item), seed)
+		bucketIndex = h1 % uint64(c.numBuckets)
+	} else {
+		// The shift clears the top bit, so languages with signed 64-bit integers get the same bucket.
+		bucketIndex = (xxh64(item, seed) >> 1) % uint64(c.numBuckets)
+	}
 	return int64(i)*int64(c.numBuckets) + int64(bucketIndex)
 }
 
@@ -167,6 +201,9 @@ func (c *CountMinSketch) GetEstimateString(item string) int64 {
 }
 
 func (c *CountMinSketch) GetUpperBound(item []byte) int64 {
+	if len(item) == 0 {
+		return 0
+	}
 	return c.GetEstimate(item) + int64(c.GetRelativeError()*float64(c.GetTotalWeight()))
 }
 
@@ -199,6 +236,11 @@ func (c *CountMinSketch) Merge(otherSketch *CountMinSketch) error {
 		return errors.New("sketches are incompatible")
 	}
 
+	if c.serialVersion != otherSketch.serialVersion {
+		return fmt.Errorf("cannot merge sketches with different serial versions: %d and %d",
+			c.serialVersion, otherSketch.serialVersion)
+	}
+
 	for i := range c.sketchSlice {
 		c.sketchSlice[i] += otherSketch.sketchSlice[i]
 	}
@@ -209,7 +251,7 @@ func (c *CountMinSketch) Merge(otherSketch *CountMinSketch) error {
 
 func (c *CountMinSketch) Serialize(w io.Writer) error {
 	preambleLongs := byte(PreambleLongsShort)
-	serVer := byte(SerialVersion1)
+	serVer := c.serialVersion
 	familyID := byte(internal.FamilyEnum.CountMinSketch.Id)
 
 	var flagsByte byte
@@ -337,7 +379,7 @@ func NewCountMinSketchFromSlice(b []byte, seed int64) (*CountMinSketch, error) {
 		return nil, err
 	}
 
-	cms, err := NewCountMinSketch(numHashes, numBuckets, seed)
+	cms, err := newCountMinSketch(numHashes, numBuckets, seed, serVe)
 	if err != nil {
 		return nil, err
 	}

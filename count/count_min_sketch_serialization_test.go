@@ -21,131 +21,122 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/apache/datasketches-go/internal"
 	"github.com/apache/datasketches-go/internal/testutil"
-	"github.com/stretchr/testify/assert"
 )
+
+const (
+	v2CaseNumHashes  = 3
+	v2CaseNumBuckets = 1000
+)
+
+type v2Case struct {
+	name string
+	seed int64
+	n    int
+}
+
+var v2Cases = []v2Case{
+	{"n0", 9001, 0},
+	{"n1", 9001, 1},
+	{"n10", 9001, 10},
+	{"n100", 9001, 100},
+	{"n1000", 9001, 1000},
+	{"n10000", 9001, 10000},
+	{"seed42_n1000", 42, 1000},
+}
+
+func (c v2Case) fileName(dir, language string) string {
+	return fmt.Sprintf("%s/count_min_v2_%s_%s.sk", dir, c.name, language)
+}
+
+func (c v2Case) build(t *testing.T) *CountMinSketch {
+	t.Helper()
+	sketch, err := NewCountMinSketch(v2CaseNumHashes, v2CaseNumBuckets, c.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range c.n {
+		if err := sketch.UpdateUint64(uint64(i), int64(i)+1); err != nil {
+			t.Fatal(err)
+		}
+		if err := sketch.UpdateString(strconv.Itoa(i), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sketch
+}
 
 func TestGenerateGoSnapshots(t *testing.T) {
 	if len(os.Getenv(internal.DSketchTestGenerateGo)) == 0 {
 		t.Skipf("%s not set", internal.DSketchTestGenerateGo)
 	}
 
-	t.Run("empty", func(t *testing.T) {
-		sketch, err := NewCountMinSketchWithDefaultSeed(1, 5)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		var buf bytes.Buffer
-		err = sketch.Serialize(&buf)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		err = os.MkdirAll(internal.GoPath, os.ModePerm)
-		if !assert.NoError(t, err) {
-			return
-		}
-		err = os.WriteFile(fmt.Sprintf("%s/count_min_empty_go.sk", internal.GoPath), buf.Bytes(), 0644)
-		assert.NoError(t, err)
-	})
-
-	t.Run("non empty", func(t *testing.T) {
-		sketch, err := NewCountMinSketchWithDefaultSeed(3, 1024)
-		if !assert.NoError(t, err) {
-			return
-		}
-		for i := 0; i < 10; i++ {
-			err := sketch.UpdateUint64(uint64(i), int64(10*i*i))
-			if !assert.NoError(t, err) {
+	err := os.MkdirAll(internal.GoPath, os.ModePerm)
+	if !assert.NoError(t, err) {
+		return
+	}
+	for _, c := range v2Cases {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if !assert.NoError(t, c.build(t).Serialize(&buf)) {
 				return
 			}
-		}
+			assert.NoError(t, os.WriteFile(c.fileName(internal.GoPath, "go"), buf.Bytes(), 0644))
+		})
+	}
+}
 
-		var buf bytes.Buffer
-		err = sketch.Serialize(&buf)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		err = os.MkdirAll(internal.GoPath, os.ModePerm)
-		if !assert.NoError(t, err) {
-			return
-		}
-		err = os.WriteFile(fmt.Sprintf("%s/count_min_non_empty_go.sk", internal.GoPath), buf.Bytes(), 0644)
-		assert.NoError(t, err)
-	})
+func TestJavaCompat(t *testing.T) {
+	checkV2Snapshots(t, internal.JavaPath, "java")
 }
 
 func TestCPPCompat(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {
-		filename := fmt.Sprintf("%s/count_min_empty_cpp.sk", internal.CppPath)
-		b := testutil.ReadSnapshot(t, filename)
+	checkV2Snapshots(t, internal.CppPath, "cpp")
 
-		sketch, err := NewCountMinSketchWithDefaultSeed(1, 5)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		result, err := NewCountMinSketchFromSliceWithDefaultSeed(b)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		assert.Equal(t, sketch.GetNumHashes(), result.GetNumHashes())
-		assert.Equal(t, sketch.GetNumBuckets(), result.GetNumBuckets())
-		assert.Equal(t, sketch.GetSeed(), result.GetSeed())
-		assert.Equal(t, sketch.GetEstimateUint64(0), result.GetEstimateUint64(0))
-		assert.Equal(t, sketch.GetTotalWeight(), result.GetTotalWeight())
+	t.Run("seed mismatch", func(t *testing.T) {
+		b := testutil.ReadSnapshot(t, v2Cases[4].fileName(internal.CppPath, "cpp"))
+		_, err := NewCountMinSketchFromSlice(b, v2Cases[4].seed+1)
+		assert.Error(t, err)
 	})
+}
 
-	t.Run("non empty", func(t *testing.T) {
-		filename := fmt.Sprintf("%s/count_min_non_empty_cpp.sk", internal.CppPath)
-		b := testutil.ReadSnapshot(t, filename)
+// checkV2Snapshots runs the checks in section 8.2 of the spec on another language's files.
+func checkV2Snapshots(t *testing.T, dir, language string) {
+	for _, c := range v2Cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := testutil.ReadSnapshot(t, c.fileName(dir, language))
 
-		sketch, err := NewCountMinSketchWithDefaultSeed(3, 1024)
-		if !assert.NoError(t, err) {
-			return
-		}
-		for i := 0; i < 10; i++ {
-			err := sketch.UpdateUint64(uint64(i), int64(10*i*i))
+			sketch, err := NewCountMinSketchFromSlice(b, c.seed)
 			if !assert.NoError(t, err) {
 				return
 			}
-		}
-
-		result, err := NewCountMinSketchFromSliceWithDefaultSeed(b)
-		if !assert.NoError(t, err) {
-			return
-		}
-
-		assert.Equal(t, sketch.GetNumHashes(), result.GetNumHashes())
-		assert.Equal(t, sketch.GetNumBuckets(), result.GetNumBuckets())
-		assert.Equal(t, sketch.GetSeed(), result.GetSeed())
-		assert.Equal(t, sketch.GetTotalWeight(), result.GetTotalWeight())
-
-		// C++ and Go derive different per-row hash seeds, so counters land in
-		// different buckets. Each update still adds its weight to exactly one
-		// bucket per row, so every row must sum to the total weight. This relies
-		// on all weights being non-negative, since totalWeight accumulates |weight|.
-		numBuckets := int(result.GetNumBuckets())
-		for i := range int(result.GetNumHashes()) {
-			var rowSum int64
-			for _, c := range result.sketchSlice[i*numBuckets : (i+1)*numBuckets] {
-				rowSum += c
+			assert.Equal(t, uint8(SerialVersion2), sketch.serialVersion)
+			assert.Equal(t, uint8(v2CaseNumHashes), sketch.GetNumHashes())
+			assert.Equal(t, int32(v2CaseNumBuckets), sketch.GetNumBuckets())
+			assert.Equal(t, c.n == 0, sketch.isEmpty())
+			n := int64(c.n)
+			assert.Equal(t, n*(n+1)/2+n, sketch.GetTotalWeight())
+			for i := range c.n {
+				item := uint64(i)
+				s := []byte(strconv.Itoa(i))
+				assert.GreaterOrEqual(t, sketch.GetEstimateUint64(item), int64(i)+1, "integer %d", i)
+				assert.LessOrEqual(t, sketch.GetEstimateUint64(item), sketch.GetUpperBoundUint64(item), "integer %d", i)
+				assert.GreaterOrEqual(t, sketch.GetEstimate(s), int64(1), "string %s", s)
+				assert.LessOrEqual(t, sketch.GetEstimate(s), sketch.GetUpperBound(s), "string %s", s)
 			}
-			assert.Equal(t, result.GetTotalWeight(), rowSum, "row %d", i)
-		}
-	})
 
-	t.Run("seed mismatch", func(t *testing.T) {
-		filename := fmt.Sprintf("%s/count_min_non_empty_cpp.sk", internal.CppPath)
-		b := testutil.ReadSnapshot(t, filename)
-
-		_, err := NewCountMinSketchFromSlice(b, int64(internal.DEFAULT_UPDATE_SEED)+1)
-		assert.Error(t, err)
-	})
+			// Version 2 is deterministic, so the file must equal the image Go builds for the same case.
+			var buf bytes.Buffer
+			if !assert.NoError(t, c.build(t).Serialize(&buf)) {
+				return
+			}
+			assert.Equal(t, buf.Bytes(), b)
+		})
+	}
 }

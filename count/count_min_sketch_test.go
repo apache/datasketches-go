@@ -20,10 +20,14 @@ package count
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"math"
+	"math/rand"
 	"testing"
 
-	"github.com/apache/datasketches-go/internal"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/apache/datasketches-go/internal"
 )
 
 func Test_CountMinSketch(t *testing.T) {
@@ -158,7 +162,7 @@ func Test_CountMinSketch(t *testing.T) {
 
 		numHashes, err = SuggestNumHashes(1.0)
 		assert.NoError(t, err)
-		assert.Equal(t, uint8(255), numHashes)
+		assert.Equal(t, uint8(127), numHashes)
 
 		numHashes, err = SuggestNumHashes(0.0)
 		assert.NoError(t, err)
@@ -201,7 +205,8 @@ func Test_CountMinSketch(t *testing.T) {
 	})
 
 	t.Run("CM frequency cancellation", func(t *testing.T) {
-		cms, err := NewCountMinSketch(uint8(1), int32(5), seed)
+		// "x" and "y" share a bucket with 5 buckets, so 6 keeps them apart.
+		cms, err := NewCountMinSketch(uint8(1), int32(6), seed)
 		assert.NoError(t, err)
 		err = cms.UpdateString("x", 1)
 		assert.NoError(t, err)
@@ -416,7 +421,8 @@ func Test_CountMinSketch(t *testing.T) {
 			value  byte
 		}{
 			{"preamble longs 3", 0, 3},
-			{"serial version 2 (C++ v2 format)", 1, 2},
+			{"serial version 0", 1, 0},
+			{"serial version 3", 1, 3},
 			{"REQ family ID", 2, byte(internal.FamilyEnum.REQ.Id)},
 		} {
 			data := bytes.Clone(b.Bytes())
@@ -427,12 +433,37 @@ func Test_CountMinSketch(t *testing.T) {
 		}
 	})
 
-	t.Run("CM supports up to 255 hashes", func(t *testing.T) {
-		c, err := NewCountMinSketch(255, 3, seed)
+	t.Run("CM number of hashes range", func(t *testing.T) {
+		for _, bad := range []uint8{128, 255} {
+			c, err := NewCountMinSketch(bad, 3, seed)
+			assert.ErrorContains(t, err, "number of hashes must be at most 127", "numHashes %d", bad)
+			assert.Nil(t, c)
+		}
+
+		c, err := NewCountMinSketch(127, 3, seed)
 		assert.NoError(t, err)
 		assert.NoError(t, c.UpdateUint64(1, 7))
 		var b bytes.Buffer
 		assert.NoError(t, c.Serialize(&b))
+		assert.Equal(t, byte(127), b.Bytes()[12])
+		d, err := NewCountMinSketchFromSlice(b.Bytes(), seed)
+		assert.NoError(t, err)
+		assert.Equal(t, c, d)
+
+		tooMany := bytes.Clone(b.Bytes())
+		tooMany[12] = 128
+		d, err = NewCountMinSketchFromSlice(tooMany, seed)
+		assert.ErrorContains(t, err, "number of hashes must be at most 127")
+		assert.Nil(t, d)
+	})
+
+	t.Run("CM version 1 images with up to 255 hashes are read", func(t *testing.T) {
+		c, err := newCountMinSketch(255, 3, seed, SerialVersion1)
+		assert.NoError(t, err)
+		assert.NoError(t, c.UpdateUint64(1, 7))
+		var b bytes.Buffer
+		assert.NoError(t, c.Serialize(&b))
+		assert.Equal(t, byte(SerialVersion1), b.Bytes()[1])
 		assert.Equal(t, byte(255), b.Bytes()[12])
 
 		d, err := NewCountMinSketchFromSlice(b.Bytes(), seed)
@@ -440,6 +471,202 @@ func Test_CountMinSketch(t *testing.T) {
 		assert.Equal(t, c, d)
 		assert.Equal(t, int64(7), d.GetEstimateUint64(1))
 	})
+}
+
+const specSeed = int64(9001)
+
+func TestCountMinSketchV2SpecVectors(t *testing.T) {
+	t.Run("XXH64", func(t *testing.T) {
+		assert.Equal(t, uint64(0xEF46DB3751D8E999), xxh64(nil, 0))
+		assert.Equal(t, uint64(0xD24EC4F1A98C6E5B), xxh64([]byte("a"), 0))
+		assert.Equal(t, uint64(0x44BC2CF5AD770999), xxh64([]byte("abc"), 0))
+	})
+
+	t.Run("row seeds", func(t *testing.T) {
+		for _, tc := range []struct {
+			seed     int64
+			expected []uint64
+		}{
+			{9001, []uint64{0xD71D64972584A288, 0xEFE8454A6499F311, 0x23819BE21B1B1D9E}},
+			{42, []uint64{0xB71B47EBDA15746C, 0x9ED50FD59358D232, 0xD19FE30002B9A3CD}},
+		} {
+			c, err := NewCountMinSketch(3, 1000, tc.seed)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.expected, c.hashSeeds, "seed %d", tc.seed)
+		}
+	})
+
+	t.Run("buckets", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			seed    int64
+			update  func(c *CountMinSketch) error
+			buckets []int
+		}{
+			{"integer 1", 9001, func(c *CountMinSketch) error { return c.UpdateUint64(1, 1) }, []int{185, 898, 4}},
+			{"integer 9", 9001, func(c *CountMinSketch) error { return c.UpdateUint64(9, 1) }, []int{490, 217, 440}},
+			{"integer -1", 9001, func(c *CountMinSketch) error { return c.UpdateUint64(math.MaxUint64, 1) }, []int{256, 641, 308}},
+			{"integer 0x8000000000000000", 9001, func(c *CountMinSketch) error { return c.UpdateUint64(1<<63, 1) }, []int{951, 0, 298}},
+			{"string apple", 9001, func(c *CountMinSketch) error { return c.UpdateString("apple", 1) }, []int{130, 747, 144}},
+			{"string été", 9001, func(c *CountMinSketch) error { return c.UpdateString("été", 1) }, []int{806, 491, 163}},
+			{"seed 42, integer 1", 42, func(c *CountMinSketch) error { return c.UpdateUint64(1, 1) }, []int{468, 459, 696}},
+			{"seed 42, integer 9", 42, func(c *CountMinSketch) error { return c.UpdateUint64(9, 1) }, []int{841, 428, 322}},
+		} {
+			c, err := NewCountMinSketch(3, 1000, tc.seed)
+			assert.NoError(t, err)
+			assert.NoError(t, tc.update(c))
+			expected := make([]int64, 3*1000)
+			for row, bucket := range tc.buckets {
+				expected[row*1000+bucket] = 1
+			}
+			assert.Equal(t, expected, c.sketchSlice, tc.name)
+		}
+	})
+
+	t.Run("images", func(t *testing.T) {
+		empty, err := NewCountMinSketch(2, 9, specSeed)
+		assert.NoError(t, err)
+		assert.Equal(t, uint8(SerialVersion2), empty.serialVersion)
+		assert.Equal(t, mustHex(t, "02021201000000000900000002cc9300"), serialize(t, empty))
+
+		c, err := NewCountMinSketch(2, 9, specSeed)
+		assert.NoError(t, err)
+		assert.NoError(t, c.UpdateUint64(1, 10))
+		assert.NoError(t, c.UpdateUint64(9, 810))
+		assert.NoError(t, c.UpdateString("apple", 5))
+
+		expected := make([]byte, 168)
+		copy(expected, mustHex(t, "02021200000000000900000002cc9300"))
+		binary.LittleEndian.PutUint64(expected[16:], 825)
+		for _, counter := range []struct {
+			index int // row * numBuckets + bucket
+			value uint64
+		}{
+			{0, 810}, {4, 5}, {6, 10}, // row 0
+			{9 + 1, 5}, {9 + 2, 810}, {9 + 7, 10}, // row 1
+		} {
+			binary.LittleEndian.PutUint64(expected[24+8*counter.index:], counter.value)
+		}
+		assert.Equal(t, expected, serialize(t, c))
+
+		read, err := NewCountMinSketchFromSlice(expected, specSeed)
+		assert.NoError(t, err)
+		assert.Equal(t, uint8(SerialVersion2), read.serialVersion)
+		assert.Equal(t, int64(10), read.GetEstimateUint64(1))
+		assert.Equal(t, int64(810), read.GetEstimateUint64(9))
+		assert.Equal(t, int64(5), read.GetEstimateString("apple"))
+		assert.Equal(t, expected, serialize(t, read))
+	})
+}
+
+func TestCountMinSketchV2(t *testing.T) {
+	t.Run("uint64 items hash as their little-endian bytes", func(t *testing.T) {
+		a, err := NewCountMinSketch(4, 101, specSeed)
+		assert.NoError(t, err)
+		b, err := NewCountMinSketch(4, 101, specSeed)
+		assert.NoError(t, err)
+		for _, item := range []uint64{0, 1, math.MaxUint64, 1 << 63, math.MaxInt64, 0x0123456789ABCDEF} {
+			le := binary.LittleEndian.AppendUint64(nil, item)
+			assert.NoError(t, a.UpdateUint64(item, 3))
+			assert.NoError(t, b.Update(le, 3))
+		}
+		assert.Equal(t, serialize(t, a), serialize(t, b))
+	})
+
+	t.Run("version 1 images keep the legacy hashing", func(t *testing.T) {
+		seed := int64(1234)
+		numHashes, numBuckets := 3, 17
+		empty, err := NewCountMinSketch(uint8(numHashes), int32(numBuckets), seed)
+		assert.NoError(t, err)
+		emptyV1 := serialize(t, empty)
+		emptyV1[1] = SerialVersion1
+
+		v1, err := NewCountMinSketchFromSlice(emptyV1, seed)
+		assert.NoError(t, err)
+		assert.Equal(t, uint8(SerialVersion1), v1.serialVersion)
+		assert.NoError(t, v1.UpdateUint64(7, 11))
+		assert.NoError(t, v1.UpdateString("legacy", 13))
+
+		image := serialize(t, v1)
+		assert.Equal(t, byte(SerialVersion1), image[1])
+
+		// Independent version 1 computation.
+		rng := rand.New(rand.NewSource(seed))
+		expected := make([]int64, numHashes*numBuckets)
+		item7 := binary.LittleEndian.AppendUint64(nil, 7)
+		for i := range numHashes {
+			rowSeed := uint64(int64(rng.Int()) + seed)
+			h7, _ := internal.HashByteArrMurmur3(item7, 0, len(item7), rowSeed)
+			hLegacy, _ := internal.HashByteArrMurmur3([]byte("legacy"), 0, len("legacy"), rowSeed)
+			expected[i*numBuckets+int(h7%uint64(numBuckets))] += 11
+			expected[i*numBuckets+int(hLegacy%uint64(numBuckets))] += 13
+		}
+		for k, value := range expected {
+			assert.Equal(t, value, int64(binary.LittleEndian.Uint64(image[24+8*k:])), "counter %d", k)
+		}
+
+		reread, err := NewCountMinSketchFromSlice(image, seed)
+		assert.NoError(t, err)
+		assert.Equal(t, uint8(SerialVersion1), reread.serialVersion)
+		assert.Equal(t, v1.GetEstimateUint64(7), reread.GetEstimateUint64(7))
+		assert.Equal(t, v1.GetEstimateString("legacy"), reread.GetEstimateString("legacy"))
+		assert.Equal(t, image, serialize(t, reread))
+	})
+
+	t.Run("version 1 and version 2 can't be merged", func(t *testing.T) {
+		seed := int64(1234)
+		v2, err := NewCountMinSketch(3, 17, seed)
+		assert.NoError(t, err)
+		emptyV1 := serialize(t, v2)
+		emptyV1[1] = SerialVersion1
+		v1, err := NewCountMinSketchFromSlice(emptyV1, seed)
+		assert.NoError(t, err)
+
+		assert.ErrorContains(t, v1.Merge(v2), "cannot merge sketches with different serial versions: 1 and 2")
+		assert.ErrorContains(t, v2.Merge(v1), "cannot merge sketches with different serial versions: 2 and 1")
+	})
+
+	t.Run("empty items are ignored", func(t *testing.T) {
+		c, err := NewCountMinSketch(3, 17, specSeed)
+		assert.NoError(t, err)
+		assert.NoError(t, c.Update(nil, 5))
+		assert.NoError(t, c.Update([]byte{}, 5))
+		assert.NoError(t, c.UpdateString("", 5))
+		assert.True(t, c.isEmpty())
+
+		// Checked on a non-empty sketch, where the upper bound of a real item is above 0.
+		assert.NoError(t, c.UpdateString("x", 100))
+		for _, item := range [][]byte{nil, {}} {
+			assert.Equal(t, int64(0), c.GetEstimate(item))
+			assert.Equal(t, int64(0), c.GetLowerBound(item))
+			assert.Equal(t, int64(0), c.GetUpperBound(item))
+		}
+		assert.Equal(t, int64(0), c.GetEstimateString(""))
+	})
+
+	t.Run("default seed is 9001", func(t *testing.T) {
+		c, err := NewCountMinSketchWithDefaultSeed(2, 9)
+		assert.NoError(t, err)
+		assert.Equal(t, specSeed, c.GetSeed())
+		assert.Equal(t, uint8(SerialVersion2), c.serialVersion)
+		expected, err := NewCountMinSketch(2, 9, specSeed)
+		assert.NoError(t, err)
+		assert.Equal(t, serialize(t, expected), serialize(t, c))
+	})
+}
+
+func serialize(t *testing.T, c *CountMinSketch) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	assert.NoError(t, c.Serialize(&b))
+	return b.Bytes()
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	assert.NoError(t, err)
+	return b
 }
 
 func BenchmarkCountMinSketch_Update(b *testing.B) {

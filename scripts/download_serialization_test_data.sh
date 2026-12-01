@@ -22,7 +22,7 @@
 set -euo pipefail
 
 # Pin the archive so compatibility tests always use an immutable snapshot set.
-readonly TCK_REVISION="2aa0636332f9c069926c179595107267189f7e1a"
+readonly TCK_REVISION="bbb40557c3db34b8ce8dabccf75139fe5792041c"
 readonly TCK_ARCHIVE_URL="https://api.github.com/repos/apache/datasketches-tck/tarball/${TCK_REVISION}"
 readonly SCRIPT_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPOSITORY_ROOT="$(cd "${SCRIPT_DIRECTORY}/.." && pwd)"

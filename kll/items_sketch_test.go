@@ -76,8 +76,19 @@ func TestItemsSketch_BadQuantile(t *testing.T) {
 	sketch, err := NewKllItemsSketch[string](200, _DEFAULT_M, comparator, common.ItemSketchStringSerDe{})
 	assert.NoError(t, err)
 	sketch.Update("") // has to be non-empty to reach the check
-	_, err = sketch.GetQuantile(-1, true)
-	assert.Error(t, err)
+	view, err := sketch.GetSortedView()
+	require.NoError(t, err)
+	for _, rank := range []float64{-1, 1.1, math.NaN(), math.Inf(-1), math.Inf(1)} {
+		for _, inclusive := range []bool{false, true} {
+			_, err = sketch.GetQuantile(rank, inclusive)
+			assert.Error(t, err, "rank=%v, inclusive=%v", rank, inclusive)
+			_, err = view.GetQuantile(rank, inclusive)
+			assert.Error(t, err, "sorted view: rank=%v, inclusive=%v", rank, inclusive)
+			got, err := sketch.GetQuantiles([]float64{0, rank, 1}, inclusive)
+			assert.Error(t, err, "batch: rank=%v, inclusive=%v", rank, inclusive)
+			assert.Nil(t, got)
+		}
+	}
 }
 
 func TestItemsSketch_OneValue(t *testing.T) {

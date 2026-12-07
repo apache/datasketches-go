@@ -29,6 +29,7 @@ package kll
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 
@@ -284,13 +285,14 @@ func (s *ItemsSketch[C]) GetRanks(item []C, inclusive bool) ([]float64, error) {
 
 // GetQuantile return the approximate quantile of the given normalized rank and the given search criterion.
 // Ranks 0 and 1 return the exact minimum and maximum.
+// A NaN rank or a rank outside [0, 1] returns an error.
 // If INCLUSIVE, the given rank includes all quantiles <= the quantile directly corresponding to the given rank.
 // If EXCLUSIVE, the given rank includes all quantiles < the quantile directly corresponding to the given rank.
 func (s *ItemsSketch[C]) GetQuantile(rank float64, inclusive bool) (C, error) {
 	if s.IsEmpty() {
 		return *new(C), fmt.Errorf("operation is undefined for an empty sketch")
 	}
-	if rank < 0.0 || rank > 1.0 {
+	if math.IsNaN(rank) || rank < 0.0 || rank > 1.0 {
 		return *new(C), fmt.Errorf("normalized rank cannot be less than zero or greater than 1.0: %f", rank)
 	}
 	err := s.setupSortedView()

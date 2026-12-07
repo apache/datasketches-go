@@ -47,7 +47,7 @@ func ValidateSplitPoints[N Number](values []N) error {
 }
 
 func ValidateNormalizedRankBounds(rank float64) error {
-	if rank < 0 || rank > 1 {
+	if math.IsNaN(rank) || rank < 0 || rank > 1 {
 		return errors.New("rank must be between 0 and 1 inclusive")
 	}
 	return nil

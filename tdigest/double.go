@@ -377,11 +377,12 @@ func (d *Double) Rank(value float64) (float64, error) {
 }
 
 // Quantile computes the approximate quantile value corresponding to the given normalized rank
+// A NaN rank or a rank outside [0, 1] returns ErrInvalidRank.
 func (d *Double) Quantile(rank float64) (float64, error) {
 	if d.IsEmpty() {
 		return 0, ErrEmpty
 	}
-	if rank < 0.0 || rank > 1.0 {
+	if math.IsNaN(rank) || rank < 0.0 || rank > 1.0 {
 		return 0, ErrInvalidRank
 	}
 

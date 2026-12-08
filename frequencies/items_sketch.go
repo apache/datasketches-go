@@ -525,7 +525,7 @@ func (i *ItemsSketch[C]) sortItems(threshold int64, errorType errorType) ([]RowI
 			if err != nil {
 				return nil, err
 			}
-			if ub >= threshold {
+			if ub > threshold {
 				row := newRowItem[C](iter.getKey(), est, ub, lb)
 				rowList = append(rowList, row)
 			}
@@ -536,7 +536,7 @@ func (i *ItemsSketch[C]) sortItems(threshold int64, errorType errorType) ([]RowI
 			if err != nil {
 				return nil, err
 			}
-			if lb >= threshold {
+			if lb > threshold {
 				row := newRowItem[C](iter.getKey(), est, ub, lb)
 				rowList = append(rowList, row)
 			}

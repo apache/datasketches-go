@@ -573,7 +573,7 @@ func (s *LongsSketch) sortItems(threshold int64, errorType errorType) ([]Row, er
 			if err != nil {
 				return nil, err
 			}
-			if ub >= threshold {
+			if ub > threshold {
 				row := newRow(iter.getKey(), est, ub, lb)
 				rowList = append(rowList, row)
 			}
@@ -584,7 +584,7 @@ func (s *LongsSketch) sortItems(threshold int64, errorType errorType) ([]Row, er
 			if err != nil {
 				return nil, err
 			}
-			if lb >= threshold {
+			if lb > threshold {
 				row := newRow(iter.getKey(), est, ub, lb)
 				rowList = append(rowList, row)
 			}

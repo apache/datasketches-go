@@ -686,6 +686,35 @@ func TestResetAfterPurge(t *testing.T) {
 	assert.Len(t, sk.ToSlice(), 8)
 }
 
+func TestLongsThresholdIsExclusive(t *testing.T) {
+	// Room for 6 items (0.75 * 8): the 7th distinct item purges all counts of 1, so the max error is 1.
+	sk, err := NewLongsSketchWithMaxMapSize(8)
+	assert.NoError(t, err)
+	for item := int64(1); item <= 8; item++ {
+		assert.NoError(t, sk.Update(item))
+	}
+	assert.Equal(t, int64(1), sk.GetMaximumError())
+	lb, err := sk.GetLowerBound(8)
+	assert.NoError(t, err)
+	assert.Equal(t, int64(1), lb)
+
+	// Lower bound 1 is not above max error 1, so NoFalsePositives drops item 8.
+	rows, err := sk.GetFrequentItems(ErrorTypeEnum.NoFalsePositives)
+	assert.NoError(t, err)
+	assert.Empty(t, rows)
+
+	// Upper bound 2 is above threshold 1 but not above threshold 2.
+	rows, err = sk.GetFrequentItemsWithThreshold(2, ErrorTypeEnum.NoFalseNegatives)
+	assert.NoError(t, err)
+	assert.Empty(t, rows)
+
+	rows, err = sk.GetFrequentItemsWithThreshold(1, ErrorTypeEnum.NoFalseNegatives)
+	assert.NoError(t, err)
+	if assert.Len(t, rows, 1) {
+		assert.Equal(t, int64(8), rows[0].GetItem())
+	}
+}
+
 func TestEmptyWithEitherLegacyFlag(t *testing.T) {
 	sk, err := NewLongsSketchWithMaxMapSize(1 << 8)
 	assert.NoError(t, err)

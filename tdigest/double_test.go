@@ -669,6 +669,21 @@ func TestDouble_Rank(t *testing.T) {
 }
 
 func TestDouble_Quantile(t *testing.T) {
+	t.Run("NaN Rank", func(t *testing.T) {
+		for _, count := range []int{1, 2, 100} {
+			sk, err := NewDouble(DefaultK)
+			assert.NoError(t, err)
+			for i := 0; i < count; i++ {
+				assert.NoError(t, sk.Update(float64(i)))
+			}
+			_, err = sk.Quantile(math.NaN())
+			assert.ErrorIs(t, err, ErrInvalidRank, "buffered count=%d", count)
+			sk.compress()
+			_, err = sk.Quantile(math.NaN())
+			assert.ErrorIs(t, err, ErrInvalidRank, "compressed count=%d", count)
+		}
+	})
+
 	t.Run("Empty", func(t *testing.T) {
 		sk, err := NewDouble(DefaultK)
 		assert.NoError(t, err)

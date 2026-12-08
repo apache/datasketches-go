@@ -57,6 +57,9 @@ func TestValidateNormalizedRankBounds(t *testing.T) {
 		wantErr string
 	}{
 		{"below zero", -0.1, "rank must be between 0 and 1 inclusive"},
+		{"NaN", math.NaN(), "rank must be between 0 and 1 inclusive"},
+		{"negative infinity", math.Inf(-1), "rank must be between 0 and 1 inclusive"},
+		{"positive infinity", math.Inf(1), "rank must be between 0 and 1 inclusive"},
 		{"zero", 0, ""},
 		{"middle", 0.5, ""},
 		{"one", 1, ""},

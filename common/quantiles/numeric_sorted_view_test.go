@@ -220,11 +220,12 @@ func TestNumericSortedViewQuantile(t *testing.T) {
 	t.Run("Rejects Invalid Rank Bounds", func(t *testing.T) {
 		view := NewNumericSortedView([]int64{10, 20, 30}, []int64{1, 2, 3}, 3, 30, 10)
 
-		_, err := view.Quantile(-0.1, true)
-		assert.EqualError(t, err, "rank must be between 0 and 1 inclusive")
-
-		_, err = view.Quantile(1.1, false)
-		assert.EqualError(t, err, "rank must be between 0 and 1 inclusive")
+		for _, rank := range []float64{-0.1, 1.1, math.NaN(), math.Inf(-1), math.Inf(1)} {
+			for _, inclusive := range []bool{false, true} {
+				_, err := view.Quantile(rank, inclusive)
+				assert.EqualError(t, err, "rank must be between 0 and 1 inclusive")
+			}
+		}
 	})
 
 	t.Run("Returns ErrEmpty For Empty View", func(t *testing.T) {

@@ -131,6 +131,21 @@ func TestSketchCDF(t *testing.T) {
 }
 
 func TestSketchQuantile(t *testing.T) {
+	t.Run("NaN rank", func(t *testing.T) {
+		sk := loadSketch(t, 20, 1, 100, true, true)
+		for _, options := range [][]SearchCriteriaOptionFunc{nil, {WithExclusiveSearch()}} {
+			_, err := sk.Quantile(math.NaN(), options...)
+			assert.ErrorContains(t, err, "rank must be between 0 and 1 inclusive")
+			got, err := sk.Quantiles([]float64{0, math.NaN(), 1}, options...)
+			assert.ErrorContains(t, err, "rank must be between 0 and 1 inclusive")
+			assert.Nil(t, got)
+		}
+		_, err := sk.QuantileLowerBound(math.NaN())
+		assert.ErrorContains(t, err, "rank must be between 0 and 1 inclusive")
+		_, err = sk.QuantileUpperBound(math.NaN())
+		assert.ErrorContains(t, err, "rank must be between 0 and 1 inclusive")
+	})
+
 	t.Run("Exceed limit", func(t *testing.T) {
 		sk := loadSketch(t, 6, 1, 200, true, true)
 		_, err := sk.Quantile(2.0)

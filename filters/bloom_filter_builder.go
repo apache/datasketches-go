@@ -30,7 +30,7 @@ import (
 // DefaultSeed is the default seed value for hash functions
 const DefaultSeed = uint64(9001)
 
-var maxBits = uint64((math.MaxInt32 - internal.FamilyEnum.BloomFilter.MaxPreLongs) * 64)
+var maxBits = uint64(math.MaxInt32-internal.FamilyEnum.BloomFilter.MaxPreLongs) * 64
 
 // bloomFilterOptions holds optional parameters for filter construction.
 type bloomFilterOptions struct {

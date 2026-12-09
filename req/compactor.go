@@ -729,7 +729,7 @@ func (d *compactorDecoder) Decode(r io.Reader) (compactorDecodingResult, error) 
 		minItem = float32(math.Inf(1))
 		maxItem = float32(math.Inf(-1))
 	)
-	items := make([]float32, 0, min(int(count), nomCap))
+	items := make([]float32, 0, int(min(uint64(count), uint64(nomCap))))
 	for i := uint32(0); i < count; i++ {
 		var itemRaw uint32
 		if err := binary.Read(r, binary.LittleEndian, &itemRaw); err != nil {

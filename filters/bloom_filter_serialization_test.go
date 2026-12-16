@@ -60,12 +60,8 @@ func TestGenerateGoSnapshots(t *testing.T) {
 				configBits = 1000
 			}
 
-			// Generate random seed to match Java's approach
-			seed, err := GenerateRandomSeed()
-			assert.NoError(t, err)
-
-			// Create filter
-			bf, err := NewBloomFilterBySize(configBits, tc.numHashes, WithSeed(seed))
+			// Use a fixed seed for deterministic snapshots.
+			bf, err := NewBloomFilterBySize(configBits, tc.numHashes, WithSeed(DefaultSeed))
 			assert.NoError(t, err)
 
 			// Insert items: n/10 items (0 to n/10-1), matching Java
@@ -106,8 +102,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 
 		// Generate for string type
 		t.Run("string_type", func(t *testing.T) {
-			seed, _ := GenerateRandomSeed()
-			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(seed))
+			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(DefaultSeed))
 
 			for i := 0; i < numInserts; i++ {
 				err := bf.UpdateString(fmt.Sprintf("%d", i))
@@ -123,8 +118,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 
 		// Generate for double type
 		t.Run("double_type", func(t *testing.T) {
-			seed, _ := GenerateRandomSeed()
-			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(seed))
+			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(DefaultSeed))
 
 			for i := 0; i < numInserts; i++ {
 				err := bf.UpdateFloat64(float64(i))
@@ -140,8 +134,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 
 		// Generate for long array type
 		t.Run("long_array_type", func(t *testing.T) {
-			seed, _ := GenerateRandomSeed()
-			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(seed))
+			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(DefaultSeed))
 
 			for i := 0; i < numInserts; i++ {
 				arr := []int64{int64(i), int64(i)}
@@ -158,8 +151,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 
 		// Generate for double array type
 		t.Run("double_array_type", func(t *testing.T) {
-			seed, _ := GenerateRandomSeed()
-			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(seed))
+			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(DefaultSeed))
 
 			for i := 0; i < numInserts; i++ {
 				arr := []float64{float64(i), float64(i)}
@@ -176,8 +168,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 
 		// Generate for byte array type
 		t.Run("byte_array_type", func(t *testing.T) {
-			seed, _ := GenerateRandomSeed()
-			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(seed))
+			bf, _ := NewBloomFilterBySize(configBits, numHashes, WithSeed(DefaultSeed))
 
 			for i := 0; i < numInserts; i++ {
 				b := byte(i % 256)

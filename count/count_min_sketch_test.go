@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -702,4 +703,28 @@ func BenchmarkCountMinSketch_GetEstimate(b *testing.B) {
 		sink = cms.GetEstimate(item)
 	}
 	_ = sink
+}
+
+func BenchmarkCountMinSketchFromSlice(b *testing.B) {
+	for _, buckets := range []int32{16, 1024, 65536} {
+		b.Run(fmt.Sprintf("buckets=%d", buckets), func(b *testing.B) {
+			s, err := NewCountMinSketchWithDefaultSeed(5, buckets)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := s.UpdateString("key", 42); err != nil {
+				b.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := s.Serialize(&buf); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := NewCountMinSketchFromSliceWithDefaultSeed(buf.Bytes()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

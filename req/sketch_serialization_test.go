@@ -174,7 +174,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 	t.Run("positive", func(t *testing.T) {
 		nArr := []int{0, 1, 10, 100, 1000, 10000, 100000, 1000000}
 		for _, n := range nArr {
-			sk, err := NewSketch()
+			sk, err := NewSketch(WithRandomSeed(1))
 			assert.NoError(t, err)
 			for i := 1; i <= n; i++ {
 				assert.NoError(t, sk.Update(float32(i)))
@@ -186,7 +186,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 	t.Run("negative", func(t *testing.T) {
 		nArr := []int{1, 10}
 		for _, n := range nArr {
-			sk, err := NewSketch()
+			sk, err := NewSketch(WithRandomSeed(1))
 			assert.NoError(t, err)
 			for i := 1; i <= n; i++ {
 				assert.NoError(t, sk.Update(float32(-i)))
@@ -198,7 +198,7 @@ func TestGenerateGoSnapshots(t *testing.T) {
 	t.Run("mixed", func(t *testing.T) {
 		nArr := []int{1, 10}
 		for _, n := range nArr {
-			sk, err := NewSketch()
+			sk, err := NewSketch(WithRandomSeed(1))
 			assert.NoError(t, err)
 			for i := -n; i <= n; i++ {
 				assert.NoError(t, sk.Update(float32(i)))

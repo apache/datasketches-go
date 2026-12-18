@@ -90,7 +90,7 @@ func numberOfTrailingOnes(v uint64) int {
 	return bits.TrailingZeros64(^v)
 }
 
-func (c *compactor) Compact(next *compactor) (compactResult, error) {
+func (c *compactor) Compact(next *compactor, rng *rand.PCG) (compactResult, error) {
 	startRetItems := c.Count()
 	startNomCap := c.NomCapacity()
 
@@ -109,6 +109,8 @@ func (c *compactor) Compact(next *compactor) (compactResult, error) {
 
 	if (c.state & 1) == 1 {
 		c.coin = !c.coin // if numCompactions odd, flip coin
+	} else if rng != nil {
+		c.coin = rng.Uint64()&1 == 1
 	} else {
 		c.coin = rand.IntN(2) == 1 // random coin flip
 	}

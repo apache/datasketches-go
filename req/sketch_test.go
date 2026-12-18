@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/apache/datasketches-go/internal/quantiles"
 )
@@ -1171,4 +1172,40 @@ func TestSketchMergeIntoEmptyMinMax(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, float32(6000), maxV)
 	})
+}
+
+func TestSketchWithRandomSeed(t *testing.T) {
+	for _, hra := range []bool{false, true} {
+		sk, err := NewSketch(WithRandomSeed(0), WithHighRankAccuracyMode(hra))
+		require.NoError(t, err)
+		peer, err := NewSketch(WithRandomSeed(0), WithHighRankAccuracyMode(hra))
+		require.NoError(t, err)
+		source, err := NewSketch(WithRandomSeed(23), WithHighRankAccuracyMode(hra))
+		require.NoError(t, err)
+		for i := 0; i < 10_000; i++ {
+			require.NoError(t, source.Update(float32(2*i)))
+		}
+		load := func(sk *Sketch) []byte {
+			t.Helper()
+			for i := 0; i < 10_000; i++ {
+				require.NoError(t, sk.Update(float32(2*i+1)))
+			}
+			require.NoError(t, sk.Merge(source))
+			require.True(t, sk.IsEstimationMode())
+			buf, err := sk.MarshalBinary()
+			require.NoError(t, err)
+			return buf
+		}
+
+		want := load(sk)
+		require.Equal(t, want, load(peer))
+
+		sk.Reset()
+		require.True(t, sk.IsEmpty())
+		require.Equal(t, want, load(sk))
+
+		other, err := NewSketch(WithRandomSeed(1), WithHighRankAccuracyMode(hra))
+		require.NoError(t, err)
+		require.NotEqual(t, want, load(other))
+	}
 }

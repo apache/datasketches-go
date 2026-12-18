@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"math/rand/v2"
 	"strings"
 
 	quantilecommon "github.com/apache/datasketches-go/common/quantiles"
@@ -61,6 +62,16 @@ func WithK(k int) SketchOptionFunc {
 	}
 }
 
+// WithRandomSeed makes REQ compaction reproducible for the same seed and
+// sequence of updates and merges. Reset restarts the seeded sequence. The
+// seed is not serialized, and the default sketch remains randomized.
+func WithRandomSeed(seed uint64) SketchOptionFunc {
+	return func(sk *Sketch) {
+		sk.randomSeed = seed
+		sk.rng = rand.NewPCG(seed, 0)
+	}
+}
+
 type Sketch struct {
 	n                      int64
 	compactors             []*compactor
@@ -70,6 +81,8 @@ type Sketch struct {
 	maxItem                float32
 	sortedView             *quantilecommon.NumericSortedView[float32]
 	k                      int
+	randomSeed             uint64
+	rng                    *rand.PCG
 	isHighRankAccuracyMode bool
 }
 
@@ -582,6 +595,9 @@ func (s *Sketch) Reset() {
 	s.maxItem = float32(math.NaN())
 	s.sortedView = nil
 	s.compactors = s.compactors[:0]
+	if s.rng != nil {
+		s.rng.Seed(s.randomSeed, 0)
+	}
 	s.grow()
 }
 
@@ -693,7 +709,7 @@ func (s *Sketch) compress() error {
 				s.grow() // add a new level, increase maxNomSize.
 			}
 
-			result, err := comp.Compact(s.compactors[i+1])
+			result, err := comp.Compact(s.compactors[i+1], s.rng)
 			if err != nil {
 				return err
 			}

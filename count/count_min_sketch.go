@@ -395,16 +395,13 @@ func NewCountMinSketchFromSlice(b []byte, seed int64) (*CountMinSketch, error) {
 		return nil, fmt.Errorf("at least %d bytes expected, actual %d", expectedBytes, len(b))
 	}
 
-	var totalWeight int64
-	err = binary.Read(r, binary.LittleEndian, &totalWeight)
-	if err != nil {
-		return nil, err
-	}
-	cms.totalWeight = totalWeight
-
-	err = binary.Read(r, binary.LittleEndian, cms.sketchSlice)
-	if err != nil {
-		return nil, err
+	// Decode directly from the validated input to avoid a table-sized
+	// temporary buffer in binary.Read.
+	payload := b[PreambleLongsShort*8:]
+	cms.totalWeight = int64(binary.LittleEndian.Uint64(payload))
+	for i := range cms.sketchSlice {
+		payload = payload[8:]
+		cms.sketchSlice[i] = int64(binary.LittleEndian.Uint64(payload))
 	}
 
 	return cms, nil

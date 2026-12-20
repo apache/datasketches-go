@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/cespare/xxhash/v2"
 )
@@ -154,18 +155,6 @@ func (bf *bloomFilterImpl) computeHashes(data []byte) (h0, h1 uint64) {
 	return
 }
 
-// computeHashesString computes two hash values from a string without copying it.
-func (bf *bloomFilterImpl) computeHashesString(data string) (h0, h1 uint64) {
-	h := xxhash.NewWithSeed(bf.seed)
-	_, _ = h.WriteString(data)
-	h0 = h.Sum64()
-
-	h.ResetWithSeed(h0)
-	_, _ = h.WriteString(data)
-	h1 = h.Sum64()
-	return
-}
-
 // hashLongOptimized implements the Java-compatible optimized hash for single long values.
 // This matches the implementation in org.apache.datasketches.hash.XxHash64.hash(long, long).
 func hashLongOptimized(value uint64, seed uint64) uint64 {
@@ -274,9 +263,7 @@ func (bf *bloomFilterImpl) UpdateString(datum string) error {
 	if datum == "" {
 		return nil // Empty string - do nothing, matching Java behavior
 	}
-	h0, h1 := bf.computeHashesString(datum)
-	bf.internalUpdate(h0, h1)
-	return nil
+	return bf.UpdateSlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // UpdateSlice adds a byte slice to the filter.
@@ -330,8 +317,7 @@ func (bf *bloomFilterImpl) QueryString(datum string) bool {
 	if datum == "" {
 		return false // Empty string - do nothing, matching Java behavior
 	}
-	h0, h1 := bf.computeHashesString(datum)
-	return bf.internalQuery(h0, h1)
+	return bf.QuerySlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // QuerySlice tests if a byte slice might be in the filter.
@@ -383,8 +369,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateString(datum string) bool {
 	if datum == "" {
 		return false // Empty string - do nothing, matching Java behavior
 	}
-	h0, h1 := bf.computeHashesString(datum)
-	return bf.internalQueryAndUpdate(h0, h1)
+	return bf.QueryAndUpdateSlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // QueryAndUpdateSlice atomically queries and updates for a byte slice.

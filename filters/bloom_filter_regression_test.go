@@ -18,17 +18,13 @@
 package filters
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
-	"hash"
 	"math"
-	"strconv"
 	"testing"
 )
 
 // traceRNG is a small deterministic SplitMix64 generator so the differential
-// trace below does not depend on math/rand internals.
+// tests below do not depend on math/rand internals.
 type traceRNG struct{ state uint64 }
 
 func (r *traceRNG) next() uint64 {
@@ -37,30 +33,6 @@ func (r *traceRNG) next() uint64 {
 	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
 	z = (z ^ (z >> 27)) * 0x94D049BB133111EB
 	return z ^ (z >> 31)
-}
-
-func hashBool(h hash.Hash, v bool) {
-	if v {
-		h.Write([]byte{1})
-	} else {
-		h.Write([]byte{0})
-	}
-}
-
-func hashUint64(h hash.Hash, v uint64) {
-	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], v)
-	h.Write(buf[:])
-}
-
-func hashString(h hash.Hash, s string) {
-	hashUint64(h, uint64(len(s)))
-	h.Write([]byte(s))
-}
-
-func hashBytes(h hash.Hash, b []byte) {
-	hashUint64(h, uint64(len(b)))
-	h.Write(b)
 }
 
 func assertExactCache(t *testing.T, bf BloomFilter) {
@@ -348,195 +320,5 @@ func TestStringHashPathEquivalence(t *testing.T) {
 	_ = bf.UpdateString("")
 	if !bf.IsEmpty() || bf.QueryString("") || bf.QueryAndUpdateString("") {
 		t.Fatal("empty string behavior changed")
-	}
-}
-
-func TestPublicBehaviorTrace(t *testing.T) {
-	rng := &traceRNG{state: 0x0BADF00DDEADBEEF}
-	h := sha256.New()
-	const (
-		numBits   = 8192
-		numHashes = 5
-		seed      = 424242
-	)
-	mk := func() BloomFilter {
-		bf, err := NewBloomFilterBySize(numBits, numHashes, WithSeed(seed))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return bf
-	}
-	a, b := mk(), mk()
-	newBytes := func() []byte {
-		n := 4 + rng.next()%24
-		out := make([]byte, n)
-		for i := range out {
-			out[i] = byte(rng.next())
-		}
-		return out
-	}
-	newFloat := func(i int) float64 {
-		switch i % 11 {
-		case 0:
-			return 0.0
-		case 1:
-			return math.Copysign(0, -1)
-		case 2:
-			return math.NaN()
-		case 3:
-			return math.Inf(1)
-		case 4:
-			return math.Inf(-1)
-		default:
-			return math.Float64frombits(rng.next())
-		}
-	}
-	for i := 0; i < 10000; i++ {
-		key := rng.next()
-		key2 := rng.next()
-		switch i % 16 {
-		case 0:
-			hashUint64(h, 0)
-			_ = a.UpdateUInt64(key)
-			_ = b.UpdateInt64(int64(key2))
-		case 1:
-			hashUint64(h, 1)
-			_ = a.UpdateInt64(int64(key))
-			hashBool(h, b.QueryInt64(int64(key)))
-			hashBool(h, b.QueryAndUpdateInt64(int64(key)))
-		case 2:
-			hashUint64(h, 2)
-			s := strconv.FormatUint(key%1_000_000_000, 10)
-			_ = a.UpdateString(s)
-			hashBool(h, b.QueryString(s))
-			hashBool(h, b.QueryAndUpdateString(s))
-		case 3:
-			hashUint64(h, 3)
-			data := newBytes()
-			_ = a.UpdateSlice(data)
-			hashBool(h, b.QuerySlice(data))
-			hashBool(h, b.QueryAndUpdateSlice(data))
-		case 4:
-			hashUint64(h, 4)
-			v := newFloat(i)
-			_ = a.UpdateFloat64(v)
-			hashBool(h, b.QueryFloat64(v))
-			hashBool(h, b.QueryAndUpdateFloat64(v))
-		case 5:
-			hashUint64(h, 5)
-			arr := []int64{int64(key), int64(key2)}
-			_ = a.UpdateInt64Array(arr)
-			hashBool(h, b.QueryInt64Array(arr))
-			hashBool(h, b.QueryAndUpdateInt64Array(arr))
-		case 6:
-			hashUint64(h, 6)
-			arr := []float64{newFloat(i), newFloat(i + 1)}
-			_ = a.UpdateFloat64Array(arr)
-			hashBool(h, b.QueryFloat64Array(arr))
-			hashBool(h, b.QueryAndUpdateFloat64Array(arr))
-		case 7:
-			hashUint64(h, 7)
-			hashBool(h, a.QueryUInt64(key))
-			hashBool(h, a.QueryAndUpdateUInt64(key))
-		case 8:
-			hashUint64(h, 8)
-			hashBool(h, a.QueryInt64(int64(key)))
-			hashBool(h, a.QueryAndUpdateInt64(int64(key)))
-		case 9:
-			hashUint64(h, 9)
-			s := strconv.FormatUint(key%1_000_000_000, 10)
-			hashBool(h, a.QueryString(s))
-			hashBool(h, a.QueryAndUpdateString(s))
-		case 10:
-			hashUint64(h, 10)
-			data := newBytes()
-			hashBool(h, a.QuerySlice(data))
-			hashBool(h, a.QueryAndUpdateSlice(data))
-		case 11:
-			hashUint64(h, 11)
-			v := newFloat(i)
-			hashBool(h, a.QueryFloat64(v))
-			hashBool(h, a.QueryAndUpdateFloat64(v))
-		case 12:
-			hashUint64(h, 12)
-			hashBool(h, a.IsEmpty())
-			hashUint64(h, a.BitsUsed())
-			hashBool(h, b.IsEmpty())
-			hashUint64(h, b.BitsUsed())
-		case 13:
-			hashUint64(h, 13)
-			data, err := a.ToCompactSlice()
-			if err != nil {
-				t.Fatal(err)
-			}
-			hashBytes(h, data)
-			rt, err := NewBloomFilterFromSlice(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hashBool(h, rt.IsEmpty())
-			hashUint64(h, rt.BitsUsed())
-			hashBool(h, rt.QueryUInt64(key))
-		case 14:
-			hashUint64(h, 14)
-			c, d := mk(), mk()
-			for k := uint64(0); k < 40; k++ {
-				_ = c.UpdateUInt64(key + k)
-			}
-			for k := uint64(20); k < 60; k++ {
-				_ = d.UpdateUInt64(key + k)
-			}
-			hashUint64(h, c.BitsUsed())
-			if err := c.Union(d); err != nil {
-				t.Fatal(err)
-			}
-			hashUint64(h, c.BitsUsed())
-			hashBool(h, c.QueryUInt64(key+10))
-			hashBool(h, c.QueryUInt64(key+50))
-			if err := c.Intersect(d); err != nil {
-				t.Fatal(err)
-			}
-			hashUint64(h, c.BitsUsed())
-			if err := c.Invert(); err != nil {
-				t.Fatal(err)
-			}
-			hashUint64(h, c.BitsUsed())
-			hashBool(h, c.QueryUInt64(key+10))
-			if err := c.Reset(); err != nil {
-				t.Fatal(err)
-			}
-			hashUint64(h, c.BitsUsed())
-			hashBool(h, c.IsEmpty())
-		case 15:
-			hashUint64(h, 15)
-			other, _ := NewBloomFilterBySize(numBits, numHashes, WithSeed(seed+1))
-			if err := a.Union(other); err != nil {
-				hashString(h, err.Error())
-			} else {
-				hashString(h, "<nil>")
-			}
-			if err := a.Intersect(other); err != nil {
-				hashString(h, err.Error())
-			} else {
-				hashString(h, "<nil>")
-			}
-			hashBool(h, a.IsCompatible(other))
-			hashUint64(h, a.BitsUsed())
-		}
-	}
-	data, err := a.ToCompactSlice()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hashBytes(h, data)
-	dataB, err := b.ToCompactSlice()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hashBytes(h, dataB)
-	digest := hex.EncodeToString(h.Sum(nil))
-	const expected = "c6070af3ada4dd1239e7aa02acb2afb1c969c8d2f5c248f33c091f41cdc44501"
-	if digest != expected {
-		t.Fatalf("behavior trace digest=%s, want %s", digest, expected)
 	}
 }

@@ -217,6 +217,32 @@ func BenchmarkDoubleRankQueries(b *testing.B) {
 	}
 }
 
+// BenchmarkDoubleQuantileBatch includes the first lookup on a compressed
+// digest. Unlike the warm benchmark, it shows the cost of building the
+// index for applications that request only a few percentiles per snapshot.
+func BenchmarkDoubleQuantileBatch(b *testing.B) {
+	const n = 1_000_000
+	d := benchBuild(n, DefaultK, benchValues(n))
+	d.compress()
+	ranks := benchRanks(1000)
+	for _, count := range []int{1, 3, 10, 100, 1000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				// Share the immutable centroids, but start without lookup caches.
+				fresh := *d
+				for _, rank := range ranks[:count] {
+					q, err := fresh.Quantile(rank)
+					if err != nil {
+						b.Fatal(err)
+					}
+					benchSinkF = q
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkDoubleQuantileQueries(b *testing.B) {
 	ranks := benchRanks(1000)
 	for _, sz := range benchSizes() {

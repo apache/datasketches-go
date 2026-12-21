@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+// Package cpc provides the Compressed Probabilistic Counting sketch family.
 package cpc
 
 import (

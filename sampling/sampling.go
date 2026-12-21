@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+// Package sampling is dedicated to streaming algorithms that enable fixed size, uniform sampling of
+// weighted and unweighted items from a stream.
+//
+// These sketches are mergeable and can be serialized and deserialized to/from a compact form.
+//
+// See [ReservoirItemsSketch] and [VarOptItemsSketch].
 package sampling
 
 // ResizeFactor controls how the internal array grows.

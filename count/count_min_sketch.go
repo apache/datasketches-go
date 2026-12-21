@@ -15,6 +15,13 @@
  * limitations under the License.
  */
 
+// Package count is intended for implementations of the Count Sketch and the Count-min Sketch both
+// of which can be used to estimate frequency-moments of a stream of distinct elements. They are
+// different from the unique counting sketches (HLL, Theta, CPC, etc.) and different from the
+// Frequent-Items Sketch.
+//
+// See https://en.wikipedia.org/wiki/Count_sketch and
+// https://en.wikipedia.org/wiki/Count%E2%80%93min_sketch
 package count
 
 import (

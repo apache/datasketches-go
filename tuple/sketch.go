@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+// Package tuple contains a number of sketches based on the same fundamental algorithms of the Theta
+// Sketch Framework and extend these concepts for whole new families of sketches.
 package tuple
 
 import (

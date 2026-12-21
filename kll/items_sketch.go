@@ -16,14 +16,14 @@
  */
 
 // Package kll is an implementation of a very compact quantiles sketch with lazy compaction scheme
-// and nearly optimal accuracy per retained quantile.</p>
+// and nearly optimal accuracy per retained quantile.
 //
-// Reference: https://arxiv.org/abs/1603.05346v2" Optimal Quantile Approximation in Streams
+// Reference: https://arxiv.org/abs/1603.05346v2 (Optimal Quantile Approximation in Streams)
 //
 // The default k of 200 yields a "single-sided" epsilon of about 1.33% and a
 // "double-sided" (PMF) epsilon of about 1.65%, with a confidence of 99%.
 //
-// See "https://datasketches.apache.org/docs/KLL/KLLSketch.html" KLL Sketch
+// See https://datasketches.apache.org/docs/KLL/KLLSketch.html
 package kll
 
 import (
@@ -327,17 +327,17 @@ func (s *ItemsSketch[C]) GetQuantiles(ranks []float64, inclusive bool) ([]C, err
 // as an array of probability masses as doubles on the interval [0.0, 1.0], given a set of splitPoints.
 //
 // The resulting approximations have a probabilistic guarantee that can be obtained from the
-// getNormalizedRankError(true) function.</p>
+// getNormalizedRankError(true) function.
 //
 //   - splitPoints an array of m unique, monotonically increasing items
 //     (of the same type as the input items)
-//     that divide the item input domain into <i>m+1</i> consecutive, non-overlapping intervals.
+//     that divide the item input domain into m+1 consecutive, non-overlapping intervals.
 //
 // Each interval except for the end intervals starts with a split point and ends with the next split
 // point in sequence.
 //
 // The first interval starts below the lowest item retained by the sketch
-// corresponding to a zero rank or zero probability, and ends with the first split point</p>
+// corresponding to a zero rank or zero probability, and ends with the first split point
 //
 // The last (m+1)th interval starts with the last split point and ends after the last
 // item retained by the sketch corresponding to a rank or probability of 1.0.
@@ -373,9 +373,9 @@ func (s *ItemsSketch[C]) GetPMF(splitPoints []C, inclusive bool) ([]float64, err
 // The resulting approximations have a probabilistic guarantee that can be obtained from the
 // getNormalizedRankError(false) function.
 //
-// - splitPoints an array of <i>m</i> unique, monotonically increasing items
+// - splitPoints an array of m unique, monotonically increasing items
 // (of the same type as the input items)
-// that divide the item input domain into <i>m+1</i> overlapping intervals.
+// that divide the item input domain into m+1 overlapping intervals.
 //
 // The start of each interval is below the lowest item retained by the sketch
 // corresponding to a zero rank or zero probability, and the end of the interval

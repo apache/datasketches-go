@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+// Package theta contains the basic sketch classes that are members of the Theta-Sketch Framework.
+//
+// There is a separate /tuple/ package for many of the sketches that are derived from the same
+// algorithms defined in the [Theta-Sketch Framework] paper.
+//
+// [Theta-Sketch Framework]: https://github.com/apache/datasketches-website/blob/master/docs/pdf/ThetaSketchFramework.pdf
 package theta
 
 import "iter"

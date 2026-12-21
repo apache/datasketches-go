@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+// Package tdigest provides t-Digest for estimating quantiles and ranks.
 package tdigest
 
 import (

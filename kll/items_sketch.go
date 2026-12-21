@@ -273,14 +273,7 @@ func (s *ItemsSketch[C]) GetRanks(item []C, inclusive bool) ([]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	ranks := make([]float64, len(item))
-	for i := range item {
-		ranks[i], err = s.sortedView.GetRank(item[i], inclusive)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return ranks, nil
+	return s.sortedView.getRanks(item, inclusive), nil
 }
 
 // GetQuantile return the approximate quantile of the given normalized rank and the given search criterion.
@@ -313,14 +306,7 @@ func (s *ItemsSketch[C]) GetQuantiles(ranks []float64, inclusive bool) ([]C, err
 	if err != nil {
 		return nil, err
 	}
-	quantiles := make([]C, len(ranks))
-	for i := range ranks {
-		quantiles[i], err = s.sortedView.GetQuantile(ranks[i], inclusive)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return quantiles, nil
+	return s.sortedView.getQuantiles(ranks, inclusive)
 }
 
 // GetPMF returns an approximation to the Probability Mass Function (PMF) of the input stream

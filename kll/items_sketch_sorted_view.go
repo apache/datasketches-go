@@ -19,6 +19,7 @@ package kll
 
 import (
 	"errors"
+	"math/bits"
 	"slices"
 	"sort"
 
@@ -27,6 +28,15 @@ import (
 	"github.com/apache/datasketches-go/internal/quantiles"
 )
 
+// batchSweepBeneficial reports whether one linear pass over the sorted view is
+// expected to use fewer comparisons than a binary search per query.
+func batchSweepBeneficial(numQueries, numRetained int) bool {
+	if numQueries < 2 || numRetained < 2 {
+		return false
+	}
+	return numQueries*bits.Len(uint(numRetained)) >= numQueries+numRetained
+}
+
 type ItemsSketchSortedView[C comparable] struct {
 	quantiles  []C
 	cumWeights []int64
@@ -34,6 +44,7 @@ type ItemsSketchSortedView[C comparable] struct {
 	maxItem    C
 	minItem    C
 	compareFn  common.CompareFn[C]
+	isFloat    bool
 }
 
 func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketchSortedView[C], error) {
@@ -79,6 +90,12 @@ func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketc
 		cumWeights[last]--
 	}
 
+	var zero C
+	isFloat := false
+	switch any(zero).(type) {
+	case float32, float64:
+		isFloat = true
+	}
 	return &ItemsSketchSortedView[C]{
 		quantiles:  quantiles,
 		cumWeights: cumWeights,
@@ -86,26 +103,123 @@ func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketc
 		maxItem:    maxItem,
 		minItem:    minItem,
 		compareFn:  sketch.compareFn,
+		isFloat:    isFloat,
 	}, nil
+}
+
+func isNaNItem[C comparable](item C) bool {
+	switch v := any(item).(type) {
+	case float32:
+		return v != v
+	case float64:
+		return v != v
+	default:
+		return false
+	}
 }
 
 func (s *ItemsSketchSortedView[C]) GetRank(item C, inclusive bool) (float64, error) {
 	if s.totalN == 0 {
 		return 0, errors.New("empty sketch")
 	}
-	length := len(s.quantiles)
-	crit := internal.InequalityLT
-	if inclusive {
-		crit = internal.InequalityLE
-	}
-	index, err := internal.FindWithInequality(s.quantiles, 0, length-1, item, crit, s.compareFn)
-	if err != nil {
-		return 0, err
-	}
-	if index == -1 {
+	index := s.rankIndex(item, inclusive)
+	if index < 0 {
 		return 0, nil //EXCLUSIVE (LT) case: quantile <= minQuantile; INCLUSIVE (LE) case: quantile < minQuantile
 	}
 	return float64(s.cumWeights[index]) / float64(s.totalN), nil
+}
+
+// rankIndex returns the last quantile index satisfying the search criterion,
+// or -1 if no quantile satisfies it.
+func (s *ItemsSketchSortedView[C]) rankIndex(item C, inclusive bool) int {
+	if s.isFloat && isNaNItem(item) {
+		// Preserve the legacy search result for NaN queries, which are not
+		// ordered by the comparison predicate.
+		crit := internal.InequalityLT
+		if inclusive {
+			crit = internal.InequalityLE
+		}
+		index, _ := internal.FindWithInequality(s.quantiles, 0, len(s.quantiles)-1, item, crit, s.compareFn)
+		return index
+	}
+	qs := s.quantiles
+	less := s.compareFn
+	lo, hi := 0, len(qs)
+	if inclusive {
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if !less(item, qs[mid]) {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+	} else {
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			q := qs[mid]
+			if !less(item, q) && item != q {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+	}
+	return lo - 1
+}
+
+func (s *ItemsSketchSortedView[C]) getRanks(items []C, inclusive bool) []float64 {
+	ranks := make([]float64, len(items))
+	if len(items) == 0 {
+		return ranks
+	}
+	less := s.compareFn
+	// Both rank boundaries and binary search rely on a monotone predicate.
+	// For a non-decreasing query sequence one pass over the sorted view
+	// replaces one binary search per query.
+	sorted := true
+	for i := 1; i < len(items); i++ {
+		if !less(items[i-1], items[i]) && items[i-1] != items[i] {
+			sorted = false
+			break
+		}
+	}
+	qs := s.quantiles
+	cumWeights := s.cumWeights
+	totalN := float64(s.totalN)
+	if !sorted || !batchSweepBeneficial(len(items), len(qs)) {
+		for i, item := range items {
+			if index := s.rankIndex(item, inclusive); index >= 0 {
+				ranks[i] = float64(cumWeights[index]) / totalN
+			}
+		}
+		return ranks
+	}
+	index := -1
+	if inclusive {
+		for i, item := range items {
+			for index+1 < len(qs) && !less(item, qs[index+1]) {
+				index++
+			}
+			if index >= 0 {
+				ranks[i] = float64(cumWeights[index]) / totalN
+			}
+		}
+	} else {
+		for i, item := range items {
+			for index+1 < len(qs) {
+				q := qs[index+1]
+				if less(item, q) || item == q {
+					break
+				}
+				index++
+			}
+			if index >= 0 {
+				ranks[i] = float64(cumWeights[index]) / totalN
+			}
+		}
+	}
+	return ranks
 }
 
 func (s *ItemsSketchSortedView[C]) GetQuantile(rank float64, inclusive bool) (C, error) {
@@ -118,22 +232,68 @@ func (s *ItemsSketchSortedView[C]) GetQuantile(rank float64, inclusive bool) (C,
 		var zero C
 		return zero, err
 	}
-	index, err := s.getQuantileIndex(rank, inclusive)
-	if err != nil {
-		var zero C
-		return zero, err
+	return s.quantiles[s.getQuantileIndex(rank, inclusive)], nil
+}
+
+func (s *ItemsSketchSortedView[C]) getQuantiles(ranks []float64, inclusive bool) ([]C, error) {
+	out := make([]C, len(ranks))
+	if len(ranks) == 0 {
+		return out, nil
 	}
-	return s.quantiles[index], nil
+	qs := s.quantiles
+	cumWeights := s.cumWeights
+	last := len(cumWeights) - 1
+	if !batchSweepBeneficial(len(ranks), len(qs)) {
+		for i, rank := range ranks {
+			if err := quantiles.ValidateNormalizedRankBounds(rank); err != nil {
+				return nil, err
+			}
+			out[i] = qs[s.getQuantileIndex(rank, inclusive)]
+		}
+		return out, nil
+	}
+	index := 0
+	prevRank := 0.0
+	for i, rank := range ranks {
+		if err := quantiles.ValidateNormalizedRankBounds(rank); err != nil {
+			return nil, err
+		}
+		if i > 0 && rank < prevRank {
+			// Unsorted ranks fall back to per-rank binary search after validating
+			// the remaining ranks in input order.
+			for _, r := range ranks[i+1:] {
+				if err := quantiles.ValidateNormalizedRankBounds(r); err != nil {
+					return nil, err
+				}
+			}
+			for j, r := range ranks {
+				out[j] = qs[s.getQuantileIndex(r, inclusive)]
+			}
+			return out, nil
+		}
+		prevRank = rank
+		naturalRank := quantiles.ComputeNaturalRank(rank, s.totalN, inclusive)
+		if index <= last {
+			if inclusive {
+				for index <= last && cumWeights[index] < naturalRank {
+					index++
+				}
+			} else {
+				for index <= last && cumWeights[index] <= naturalRank {
+					index++
+				}
+			}
+		}
+		if index <= last {
+			out[i] = qs[index]
+		} else {
+			out[i] = qs[last]
+		}
+	}
+	return out, nil
 }
 
 func (s *ItemsSketchSortedView[C]) GetPMF(splitPoints []C, inclusive bool) ([]float64, error) {
-	if s.totalN == 0 {
-		return nil, errors.New("empty sketch")
-	}
-	err := checkItems(splitPoints, s.compareFn)
-	if err != nil {
-		return nil, err
-	}
 	buckets, err := s.GetCDF(splitPoints, inclusive)
 	if err != nil {
 		return nil, err
@@ -154,10 +314,42 @@ func (s *ItemsSketchSortedView[C]) GetCDF(splitPoints []C, inclusive bool) ([]fl
 		return nil, err
 	}
 	buckets := make([]float64, len(splitPoints)+1)
-	for i := 0; i < len(splitPoints); i++ {
-		buckets[i], err = s.GetRank(splitPoints[i], inclusive)
-		if err != nil {
-			return nil, err
+	qs := s.quantiles
+	cumWeights := s.cumWeights
+	less := s.compareFn
+	totalN := float64(s.totalN)
+	// checkItems guarantees strictly increasing split points, so the rank
+	// index is monotone. Sweep for large batches and binary search otherwise.
+	if batchSweepBeneficial(len(splitPoints), len(qs)) {
+		index := -1
+		if inclusive {
+			for i, splitPoint := range splitPoints {
+				for index+1 < len(qs) && !less(splitPoint, qs[index+1]) {
+					index++
+				}
+				if index >= 0 {
+					buckets[i] = float64(cumWeights[index]) / totalN
+				}
+			}
+		} else {
+			for i, splitPoint := range splitPoints {
+				for index+1 < len(qs) {
+					q := qs[index+1]
+					if less(splitPoint, q) || splitPoint == q {
+						break
+					}
+					index++
+				}
+				if index >= 0 {
+					buckets[i] = float64(cumWeights[index]) / totalN
+				}
+			}
+		}
+	} else {
+		for i, splitPoint := range splitPoints {
+			if index := s.rankIndex(splitPoint, inclusive); index >= 0 {
+				buckets[i] = float64(cumWeights[index]) / totalN
+			}
 		}
 	}
 	buckets[len(splitPoints)] = 1.0
@@ -168,23 +360,33 @@ func (s *ItemsSketchSortedView[C]) Iterator() *ItemsSketchSortedViewIterator[C] 
 	return newItemsSketchSortedViewIterator(s.quantiles, s.cumWeights)
 }
 
-func (s *ItemsSketchSortedView[C]) getQuantileIndex(rank float64, inclusive bool) (int, error) {
-	length := len(s.quantiles)
+func (s *ItemsSketchSortedView[C]) getQuantileIndex(rank float64, inclusive bool) int {
 	naturalRank := quantiles.ComputeNaturalRank(rank, s.totalN, inclusive)
-	crit := internal.InequalityGT
+	cumWeights := s.cumWeights
+	lo, hi := 0, len(cumWeights)
 	if inclusive {
-		crit = internal.InequalityGE
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if cumWeights[mid] >= naturalRank {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+	} else {
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if cumWeights[mid] > naturalRank {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
 	}
-	index, err := internal.FindWithInequality(s.cumWeights, 0, length-1, naturalRank, crit, func(a, b int64) bool {
-		return a < b
-	})
-	if err != nil {
-		return 0, err
+	if lo == len(cumWeights) {
+		return len(cumWeights) - 1
 	}
-	if index == -1 {
-		return length - 1, nil
-	}
-	return index, nil
+	return lo
 }
 
 func (s *ItemsSketchSortedView[C]) GetNumRetained() int {
@@ -201,14 +403,36 @@ func (s *ItemsSketchSortedView[C]) GetPartitionBoundaries(numEquallySized int, i
 	}
 	evSpQuantiles := make([]C, len(evSpNormRanks))
 	evSpNatRanks := make([]int64, len(evSpNormRanks))
-	for i := 0; i < len(evSpNormRanks); i++ {
-		index, err := s.getQuantileIndex(evSpNormRanks[i], inclusive)
-		if err != nil {
-			return nil, err
+	cumWeights := s.cumWeights
+	if batchSweepBeneficial(len(evSpNormRanks), len(cumWeights)) {
+		last := len(cumWeights) - 1
+		index := 0
+		for i, rank := range evSpNormRanks {
+			naturalRank := quantiles.ComputeNaturalRank(rank, s.totalN, inclusive)
+			if index <= last {
+				if inclusive {
+					for index <= last && cumWeights[index] < naturalRank {
+						index++
+					}
+				} else {
+					for index <= last && cumWeights[index] <= naturalRank {
+						index++
+					}
+				}
+			}
+			outIndex := index
+			if outIndex > last {
+				outIndex = last
+			}
+			evSpQuantiles[i] = s.quantiles[outIndex]
+			evSpNatRanks[i] = cumWeights[outIndex]
 		}
-
-		evSpQuantiles[i] = s.quantiles[index]
-		evSpNatRanks[i] = s.cumWeights[index]
+	} else {
+		for i, rank := range evSpNormRanks {
+			index := s.getQuantileIndex(rank, inclusive)
+			evSpQuantiles[i] = s.quantiles[index]
+			evSpNatRanks[i] = cumWeights[index]
+		}
 	}
 	// The first boundary starts at the first stream item, even when ties give
 	// the minimum a larger cumulative weight in the sorted view.

@@ -26,11 +26,20 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"math/bits"
 	"strings"
 
 	quantilecommon "github.com/apache/datasketches-go/common/quantiles"
 	"github.com/apache/datasketches-go/internal"
+	quantilesutils "github.com/apache/datasketches-go/internal/quantiles"
 )
+
+func batchSweepBeneficial(numQueries, numRetained int) bool {
+	if numQueries < 2 || numRetained < 2 {
+		return false
+	}
+	return numQueries*bits.Len(uint(numRetained)) >= numQueries+numRetained
+}
 
 const (
 	minK                 = 4
@@ -348,16 +357,64 @@ func (s *Sketch) Quantiles(ranks []float64, opts ...SearchCriteriaOptionFunc) ([
 	}
 
 	length := len(ranks)
-	quantiles := make([]float32, 0, length)
+	out := make([]float32, length)
+	if length == 0 {
+		return out, nil
+	}
+	sorted := true
+	prevRank := 0.0
+	for i, rank := range ranks {
+		if err := quantilesutils.ValidateNormalizedRankBounds(rank); err != nil {
+			return nil, err
+		}
+		if i > 0 && rank < prevRank {
+			sorted = false
+			for _, r := range ranks[i+1:] {
+				if err := quantilesutils.ValidateNormalizedRankBounds(r); err != nil {
+					return nil, err
+				}
+			}
+			break
+		}
+		prevRank = rank
+	}
+	if sorted && batchSweepBeneficial(length, s.sortedView.NumRetained()) {
+		qs := s.sortedView.Quantiles()
+		cumWeights := s.sortedView.CumulativeWeights()
+		totalN := uint64(s.sortedView.N())
+		last := len(cumWeights) - 1
+		index := 0
+		isInclusive := options.isInclusive
+		for i, rank := range ranks {
+			naturalRank := quantilesutils.ComputeNaturalRank(rank, totalN, isInclusive)
+			if index <= last {
+				if isInclusive {
+					for index <= last && cumWeights[index] < naturalRank {
+						index++
+					}
+				} else {
+					for index <= last && cumWeights[index] <= naturalRank {
+						index++
+					}
+				}
+			}
+			if index <= last {
+				out[i] = qs[index]
+			} else {
+				out[i] = qs[last]
+			}
+		}
+		return out, nil
+	}
 	for i := 0; i < length; i++ {
 		quantile, err := s.sortedView.Quantile(ranks[i], options.isInclusive)
 		if err != nil {
 			return nil, err
 		}
 
-		quantiles = append(quantiles, quantile)
+		out[i] = quantile
 	}
-	return quantiles, nil
+	return out, nil
 }
 
 type confidenceOptions struct {
@@ -490,14 +547,69 @@ func (s *Sketch) Ranks(quantiles []float32, opts ...SearchCriteriaOptionFunc) ([
 	}
 
 	length := len(quantiles)
-	ranks := make([]float64, 0, length)
+	if length == 0 {
+		return make([]float64, 0), nil
+	}
+	for _, quantile := range quantiles {
+		if math.IsNaN(float64(quantile)) {
+			return nil, errors.New("quantile must not be NaN")
+		}
+		if math.IsInf(float64(quantile), 0) || math.IsInf(float64(quantile), -1) {
+			return nil, errors.New("quantile must be finite")
+		}
+	}
+	if err := s.refreshSortedView(); err != nil {
+		return nil, err
+	}
+
+	options := &searchCriteria{
+		isInclusive: true,
+	}
+	for _, opt := range opts {
+		opt(options)
+	}
+
+	ranks := make([]float64, length)
+	sorted := true
+	for i := 1; i < length; i++ {
+		if quantiles[i] < quantiles[i-1] {
+			sorted = false
+			break
+		}
+	}
+	if sorted && batchSweepBeneficial(length, s.sortedView.NumRetained()) {
+		qs := s.sortedView.Quantiles()
+		cumWeights := s.sortedView.CumulativeWeights()
+		totalN := float64(s.sortedView.N())
+		index := -1
+		if options.isInclusive {
+			for i, quantile := range quantiles {
+				for index+1 < len(qs) && qs[index+1] <= quantile {
+					index++
+				}
+				if index >= 0 {
+					ranks[i] = float64(cumWeights[index]) / totalN
+				}
+			}
+		} else {
+			for i, quantile := range quantiles {
+				for index+1 < len(qs) && qs[index+1] < quantile {
+					index++
+				}
+				if index >= 0 {
+					ranks[i] = float64(cumWeights[index]) / totalN
+				}
+			}
+		}
+		return ranks, nil
+	}
 	for i := 0; i < length; i++ {
-		rank, err := s.Rank(quantiles[i], opts...)
+		rank, err := s.sortedView.Rank(quantiles[i], options.isInclusive)
 		if err != nil {
 			return nil, err
 		}
 
-		ranks = append(ranks, rank)
+		ranks[i] = rank
 	}
 	return ranks, nil
 }

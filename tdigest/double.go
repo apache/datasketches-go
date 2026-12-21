@@ -23,8 +23,8 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"math/bits"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/apache/datasketches-go/internal/quantiles"
@@ -110,6 +110,21 @@ type Double struct {
 	centroidsCapacity int
 	k                 uint16
 	reverseMerge      bool
+	sortedMeans       bool // centroid means are non-decreasing and none is NaN
+
+	// Lazily built lookup caches for the current centroid slice. They hold
+	// the exact float64 cumulative weights the linear scans used to compute,
+	// so binary search returns bit-identical results. All are invalidated
+	// whenever centroids are rebuilt.
+	prefix       []float64 // len(centroids)+1: prefix[i] = sum(weights[:i]), sequential float64 adds
+	prefixValid  bool
+	quantWeights []float64 // weightSoFar before each centroid gap, sequential float64 adds
+	quantValid   bool
+	searchTree   []float64 // Eytzinger boundary values for lower_bound over centroid means
+	searchValid  bool
+	quantTree    []float64 // Eytzinger boundary values over quantWeights[1:]
+	quantTreeOK  bool
+	hasNaNMean   bool // some centroid mean became NaN through arithmetic overflow
 }
 
 // NewDouble creates a new Double with the given compression parameter k.
@@ -126,6 +141,7 @@ func NewDouble(k uint16) (*Double, error) {
 
 	return &Double{
 		reverseMerge:      false,
+		sortedMeans:       true,
 		k:                 k,
 		min:               math.Inf(1),
 		max:               math.Inf(-1),
@@ -169,6 +185,7 @@ func newDoubleFromInternalStates(
 
 	return &Double{
 		reverseMerge:      reverseMerge,
+		sortedMeans:       centroidsNonDecreasing(centroids),
 		k:                 k,
 		min:               min,
 		max:               max,
@@ -194,8 +211,11 @@ func (d *Double) Update(value float64) error {
 		d.compress()
 	}
 	d.buffer = append(d.buffer, value)
-	d.min = math.Min(d.min, value)
-	d.max = math.Max(d.max, value)
+	// Builtin min/max compile to single FMIN/FMAX instructions instead of the
+	// math.Min/math.Max calls, with the same signed-zero semantics here since
+	// value is already known to be non-NaN.
+	d.min = min(d.min, value)
+	d.max = max(d.max, value)
 
 	return nil
 }
@@ -210,16 +230,31 @@ func (d *Double) Merge(other *Double) error {
 	d.min = min(d.min, other.min)
 	d.max = max(d.max, other.max)
 
-	tmp := make([]doublePrecisionCentroid, 0, len(d.buffer)+len(d.centroids)+len(other.buffer)+len(other.centroids))
-	for _, v := range d.buffer {
-		tmp = append(tmp, doublePrecisionCentroid{mean: v, weight: 1})
+	weight := uint64(len(d.buffer)) + other.TotalWeight()
+	sc := mergeScratchPool.Get().(*mergeScratch)
+	var buf []doublePrecisionCentroid
+	if other == d {
+		// Self-merge: snapshot both copies before anything is rewritten, in the
+		// old concatenation order [buffer, buffer, centroids, centroids].
+		total := 2*len(d.buffer) + 2*len(d.centroids)
+		buf = sc.ensureCentroids(total)
+		k := 0
+		for _, v := range d.buffer {
+			buf[k] = doublePrecisionCentroid{mean: v, weight: 1}
+			k++
+		}
+		for _, v := range d.buffer {
+			buf[k] = doublePrecisionCentroid{mean: v, weight: 1}
+			k++
+		}
+		k += copy(buf[k:], d.centroids)
+		copy(buf[k:], d.centroids)
+		slices.SortStableFunc(buf, doublePrecisionCentroidSortFunc)
+	} else {
+		buf = d.mergeInput(sc, other)
 	}
-	for _, v := range other.buffer {
-		tmp = append(tmp, doublePrecisionCentroid{mean: v, weight: 1})
-	}
-	tmp = append(tmp, other.centroids...)
-
-	d.merge(tmp, uint64(len(d.buffer))+other.TotalWeight())
+	d.mergeSorted(buf, weight)
+	mergeScratchPool.Put(sc)
 
 	return nil
 }
@@ -228,11 +263,11 @@ func (d *Double) compress() {
 	if len(d.buffer) == 0 {
 		return
 	}
-	tmp := make([]doublePrecisionCentroid, 0, len(d.buffer)+len(d.centroids))
-	for _, v := range d.buffer {
-		tmp = append(tmp, doublePrecisionCentroid{mean: v, weight: 1})
-	}
-	d.merge(tmp, uint64(len(d.buffer)))
+	weight := uint64(len(d.buffer))
+	sc := mergeScratchPool.Get().(*mergeScratch)
+	buf := d.mergeInput(sc, nil)
+	d.mergeSorted(buf, weight)
+	mergeScratchPool.Put(sc)
 }
 
 // IsEmpty returns true if the t-Digest has not seen any data
@@ -311,7 +346,9 @@ func (d *Double) Rank(value float64) (float64, error) {
 		return 0.5, nil
 	}
 
-	d.compress() // side effect
+	if len(d.buffer) != 0 {
+		d.compress() // side effect
+	}
 
 	// left tail
 	firstMean := d.centroids[0].mean
@@ -337,39 +374,126 @@ func (d *Double) Rank(value float64) (float64, error) {
 		return 1, nil // should never happen
 	}
 
-	lowerIdx := sort.Search(len(d.centroids), func(i int) bool {
-		return d.centroids[i].mean >= value
-	})
-	if lowerIdx == len(d.centroids) {
-		return 0, errors.New("value is greater than all centroids")
-	}
-
-	upperIdx := sort.Search(len(d.centroids), func(i int) bool {
-		return d.centroids[i].mean > value
-	})
-	if upperIdx == 0 {
-		return 0, errors.New("value is smaller than all centroids")
-	}
-
-	if value < d.centroids[lowerIdx].mean && lowerIdx > 0 {
-		lowerIdx--
-	}
-	if upperIdx == len(d.centroids) || !(d.centroids[upperIdx-1].mean < value) {
-		upperIdx--
+	n := len(d.centroids)
+	var lowerIdx, upperIdx int
+	if !d.hasNaNMean {
+		// lower_bound: first centroid mean >= value, by a branchless descent of
+		// an Eytzinger boundary tree over the sorted means. Every level has the
+		// same fixed cost, so random lookups avoid misprediction stalls.
+		m := 1 << bits.Len(uint(n-1))
+		if !d.searchValid || len(d.searchTree) != m {
+			d.buildSearchTree(m)
+		}
+		tree := d.searchTree
+		idx := 1
+		for level, h := 0, bits.TrailingZeros(uint(m)); level < h; level++ {
+			v := tree[idx]
+			var moveRight int
+			if v < value {
+				moveRight = 1
+			}
+			idx = 2*idx + moveRight
+		}
+		lowerIdx = idx - m
+		if lowerIdx == n {
+			return 0, errors.New("value is greater than all centroids")
+		}
+		if d.centroids[lowerIdx].mean == value {
+			// Exact centroid match: upperIdx becomes the last centroid whose
+			// mean equals value (upper_bound - 1), as in the former adjustments.
+			lo, hi := lowerIdx+1, n
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				v := d.centroids[mid].mean
+				var moveLo int
+				if v <= value {
+					moveLo = 1
+				}
+				lo = lo + (mid+1-lo)*moveLo
+				hi = mid + (hi-mid)*moveLo
+			}
+			upperIdx = lo - 1
+		} else {
+			// No centroid equals value: the two former searches both land on
+			// lowerIdx, so the gap is (lowerIdx-1, lowerIdx).
+			if lowerIdx == 0 {
+				return 0, errors.New("value is smaller than all centroids")
+			}
+			upperIdx = lowerIdx
+			lowerIdx--
+		}
+	} else {
+		// NaN centroid means (possible through arithmetic overflow) break the
+		// ordering assumptions; reproduce the former two sort.Search probes and
+		// adjustments exactly, with the comparisons kept branchless.
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			v := d.centroids[mid].mean
+			var moveLo int
+			if !(v >= value) {
+				moveLo = 1
+			}
+			lo = lo + (mid+1-lo)*moveLo
+			hi = mid + (hi-mid)*moveLo
+		}
+		lowerIdx = lo
+		if lowerIdx == n {
+			return 0, errors.New("value is greater than all centroids")
+		}
+		// Keep the original search range [0, n): with NaN centroids the
+		// predicate is not monotone, so the exact probe sequence matters.
+		lo, hi = 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			v := d.centroids[mid].mean
+			var moveLo int
+			if !(v > value) {
+				moveLo = 1
+			}
+			lo = lo + (mid+1-lo)*moveLo
+			hi = mid + (hi-mid)*moveLo
+		}
+		upperIdx = lo
+		if upperIdx == 0 {
+			return 0, errors.New("value is smaller than all centroids")
+		}
+		if value < d.centroids[lowerIdx].mean && lowerIdx > 0 {
+			lowerIdx--
+		}
+		if upperIdx == n || !(d.centroids[upperIdx-1].mean < value) {
+			upperIdx--
+		}
 	}
 
 	var weightBelow float64
-	for i := 0; i < lowerIdx; i++ {
-		weightBelow += float64(d.centroids[i].weight)
-	}
-	weightBelow += float64(d.centroids[lowerIdx].weight) / 2.0
-
 	var weightDelta float64
-	for i := lowerIdx; i < upperIdx; i++ {
-		weightDelta += float64(d.centroids[i].weight)
+	// Centroid weights are integers; when the total fits in 2^53 every
+	// sequential float64 partial sum is exact and a difference of cached
+	// prefix sums equals the sequential loop result bit for bit. Larger
+	// totals keep the original sequential accumulation.
+	if d.centroidsWeight <= 1<<53 {
+		if !d.prefixValid || len(d.prefix) != n+1 {
+			d.buildPrefix()
+		}
+		weightBelow = d.prefix[lowerIdx]
+		delta := d.prefix[upperIdx] - d.prefix[lowerIdx]
+		weightBelow += float64(d.centroids[lowerIdx].weight) / 2.0
+		weightDelta = delta
+		weightDelta -= float64(d.centroids[lowerIdx].weight) / 2.0
+		weightDelta += float64(d.centroids[upperIdx].weight) / 2.0
+	} else {
+		for i := 0; i < lowerIdx; i++ {
+			weightBelow += float64(d.centroids[i].weight)
+		}
+		weightBelow += float64(d.centroids[lowerIdx].weight) / 2.0
+
+		for i := lowerIdx; i < upperIdx; i++ {
+			weightDelta += float64(d.centroids[i].weight)
+		}
+		weightDelta -= float64(d.centroids[lowerIdx].weight) / 2.0
+		weightDelta += float64(d.centroids[upperIdx].weight) / 2.0
 	}
-	weightDelta -= float64(d.centroids[lowerIdx].weight) / 2.0
-	weightDelta += float64(d.centroids[upperIdx].weight) / 2.0
 
 	if d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean > 0 {
 		return (weightBelow + weightDelta*(value-d.centroids[lowerIdx].mean)/(d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean)) / float64(d.centroidsWeight), nil
@@ -387,7 +511,9 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 		return 0, ErrInvalidRank
 	}
 
-	d.compress() // side effect
+	if len(d.buffer) != 0 {
+		d.compress() // side effect
+	}
 
 	if len(d.centroids) == 1 {
 		return d.centroids[0].mean, nil
@@ -420,36 +546,154 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 		return d.max - (float64(d.centroidsWeight)-float64(weight)-1.0)/(lastWeight/2.0-1.0)*(d.max-d.centroids[len(d.centroids)-1].mean), nil
 	}
 
-	// interpolate between extremes
-	weightSoFar := firstWeight / 2.0
-	for i := 0; i < len(d.centroids)-1; i++ {
-		dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2.0
-		if weightSoFar+dw > weight {
-			// the target weight is between centroids i and i+1
-			var leftWeight float64
-			if d.centroids[i].weight == 1 {
-				if weight-weightSoFar < 0.5 {
-					return d.centroids[i].mean, nil
-				}
-				leftWeight = 0.5
-			}
-			var rightWeight float64
-			if d.centroids[i+1].weight == 1 {
-				if weightSoFar+dw-weight <= 0.5 {
-					return d.centroids[i+1].mean, nil
-				}
-				rightWeight = 0.5
-			}
-			w1 := weight - weightSoFar - leftWeight
-			w2 := weightSoFar + dw - weight - rightWeight
-			return weightedAverage(d.centroids[i].mean, w2, d.centroids[i+1].mean, w1), nil
+	// interpolate between extremes. quantWeights[i] caches the exact
+	// sequential weightSoFar value of the former linear scan; the scan's test
+	// (weightSoFar + dw > weight) is exactly quantWeights[i+1] > weight.
+	n := len(d.centroids)
+	if !d.quantValid || len(d.quantWeights) != n {
+		d.buildQuantileWeights()
+	}
+	ws := d.quantWeights
+	// First j in [1, n) with ws[j] > weight; the matching gap is i = j-1.
+	// The branchless Eytzinger descent searches the virtual slice ws[1:n]:
+	// entering a right child means the boundary is <= weight.
+	blen := n - 1
+	m := 1 << bits.Len(uint(blen-1))
+	if m < 2 {
+		m = 2
+	}
+	if !d.quantTreeOK || len(d.quantTree) != m {
+		d.buildQuantileTree(ws[1:], m)
+	}
+	tree := d.quantTree
+	idx := 1
+	for level, h := 0, bits.TrailingZeros(uint(m)); level < h; level++ {
+		v := tree[idx]
+		var moveRight int
+		if v <= weight {
+			moveRight = 1
 		}
-		weightSoFar += dw
+		idx = 2*idx + moveRight
+	}
+	pos := idx - m
+	if pos < blen {
+		i := pos
+		weightSoFar := ws[i]
+		dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2.0
+		// the target weight is between centroids i and i+1
+		var leftWeight float64
+		if d.centroids[i].weight == 1 {
+			if weight-weightSoFar < 0.5 {
+				return d.centroids[i].mean, nil
+			}
+			leftWeight = 0.5
+		}
+		var rightWeight float64
+		if d.centroids[i+1].weight == 1 {
+			if weightSoFar+dw-weight <= 0.5 {
+				return d.centroids[i+1].mean, nil
+			}
+			rightWeight = 0.5
+		}
+		w1 := weight - weightSoFar - leftWeight
+		w2 := weightSoFar + dw - weight - rightWeight
+		return weightedAverage(d.centroids[i].mean, w2, d.centroids[i+1].mean, w1), nil
 	}
 
-	w1 := weight - float64(d.centroidsWeight) - float64(d.centroids[len(d.centroids)-1].weight)/2.0
-	w2 := float64(d.centroids[len(d.centroids)-1].weight)/2.0 - w1
-	return weightedAverage(d.centroids[len(d.centroids)-1].mean, w1, d.max, w2), nil
+	w1 := weight - float64(d.centroidsWeight) - float64(d.centroids[n-1].weight)/2.0
+	w2 := float64(d.centroids[n-1].weight)/2.0 - w1
+	return weightedAverage(d.centroids[n-1].mean, w1, d.max, w2), nil
+}
+
+// buildSearchTree fills the Eytzinger boundary tree of size m (a power of two
+// not smaller than len(centroids)). Node k covers a sorted range of m>>depth
+// positions and stores the last mean of its left half; missing positions read
+// as +Inf. Descending left when value <= boundary and right otherwise lands on
+// the first position whose mean is >= value (lower_bound).
+func (d *Double) buildSearchTree(m int) {
+	n := len(d.centroids)
+	if cap(d.searchTree) < m {
+		d.searchTree = make([]float64, m)
+	} else {
+		d.searchTree = d.searchTree[:m]
+	}
+	tree := d.searchTree
+	inf := math.Inf(1)
+	tree[0] = inf
+	for k := 1; k < m; k++ {
+		depth := bits.Len(uint(k)) - 1
+		size := m >> depth
+		start := (k - 1<<depth) * size
+		idx := start + size/2 - 1
+		if idx < n {
+			tree[k] = d.centroids[idx].mean
+		} else {
+			tree[k] = inf
+		}
+	}
+	d.searchValid = true
+}
+
+// buildQuantileTree fills the Eytzinger boundary tree for the sorted slice
+// src (quantWeights[1:]) of size m, padding missing leaves with +Inf.
+func (d *Double) buildQuantileTree(src []float64, m int) {
+	n := len(src)
+	if cap(d.quantTree) < m {
+		d.quantTree = make([]float64, m)
+	} else {
+		d.quantTree = d.quantTree[:m]
+	}
+	tree := d.quantTree
+	inf := math.Inf(1)
+	tree[0] = inf
+	for k := 1; k < m; k++ {
+		depth := bits.Len(uint(k)) - 1
+		size := m >> depth
+		start := (k - 1<<depth) * size
+		idx := start + size/2 - 1
+		if idx < n {
+			tree[k] = src[idx]
+		} else {
+			tree[k] = inf
+		}
+	}
+	d.quantTreeOK = true
+}
+
+// buildPrefix fills prefix with the sequential float64 cumulative weights.
+func (d *Double) buildPrefix() {
+	n := len(d.centroids)
+	if cap(d.prefix) < n+1 {
+		d.prefix = make([]float64, n+1)
+	} else {
+		d.prefix = d.prefix[:n+1]
+	}
+	p := d.prefix
+	p[0] = 0
+	var sum float64
+	for i := range d.centroids {
+		sum += float64(d.centroids[i].weight)
+		p[i+1] = sum
+	}
+	d.prefixValid = true
+}
+
+// buildQuantileWeights fills quantWeights[i] with the exact sequential
+// weightSoFar at gap i of the Quantile interpolation scan.
+func (d *Double) buildQuantileWeights() {
+	n := len(d.centroids)
+	if cap(d.quantWeights) < n {
+		d.quantWeights = make([]float64, n)
+	} else {
+		d.quantWeights = d.quantWeights[:n]
+	}
+	ws := d.quantWeights
+	ws[0] = float64(d.centroids[0].weight) / 2.0
+	for i := 0; i < n-1; i++ {
+		dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2.0
+		ws[i+1] = ws[i] + dw
+	}
+	d.quantValid = true
 }
 
 // PMF returns an approximation to the Probability Mass Function (PMF)
@@ -542,12 +786,10 @@ func (d *Double) SerializedSizeBytes(withBuffer bool) int {
 	return size
 }
 
-func (d *Double) merge(buffer []doublePrecisionCentroid, weight uint64) {
-	buffer = append(buffer, d.centroids...)
-	d.centroids = d.centroids[:0]
-
-	slices.SortStableFunc(buffer, doublePrecisionCentroidSortFunc)
-
+// mergeSorted runs the compression pass over buffer, which must already hold
+// every input item (pending values and old centroids) in the exact stable-sorted
+// order the former sort produced.
+func (d *Double) mergeSorted(buffer []doublePrecisionCentroid, weight uint64) {
 	if d.reverseMerge {
 		for i, j := 0, len(buffer)-1; i < j; i, j = i+1, j-1 {
 			buffer[i], buffer[j] = buffer[j], buffer[i]
@@ -556,33 +798,72 @@ func (d *Double) merge(buffer []doublePrecisionCentroid, weight uint64) {
 
 	d.centroidsWeight += weight
 
-	d.centroids = append(d.centroids, buffer[0])
-
-	var weightSoFar float64
-
 	sf := scaleFunction{}
-	for i := 1; i < len(buffer); i++ {
-		proposedWeight := float64(d.centroids[len(d.centroids)-1].weight) + float64(buffer[i].weight)
-		addThis := false
-		if i != 1 && i != len(buffer)-1 {
-			q0 := weightSoFar / float64(d.centroidsWeight)
-			q2 := (weightSoFar + proposedWeight) / float64(d.centroidsWeight)
-			normalizer := sf.normalizer(2*float64(d.k), float64(d.centroidsWeight))
-			addThis = proposedWeight <= float64(d.centroidsWeight)*min(sf.max(q0, normalizer), sf.max(q2, normalizer))
+	total := float64(d.centroidsWeight)
+	// Invariant for the whole loop: normalizer depends only on k and total.
+	normalizer := sf.normalizer(2*float64(d.k), total)
+
+	out := d.centroids[:0]
+	n := len(buffer)
+	last := buffer[0]
+	var weightSoFar float64
+	if n >= 2 {
+		// Index 1 never joins the previous centroid.
+		weightSoFar += float64(last.weight)
+		out = append(out, last)
+		last = buffer[1]
+		for i := 2; i < n-1; i++ {
+			item := buffer[i]
+			proposedWeight := float64(last.weight) + float64(item.weight)
+			q0 := weightSoFar / total
+			q2 := (weightSoFar + proposedWeight) / total
+			// min(q0*(1-q0)/normalizer, q2*(1-q2)/normalizer) equals
+			// min(q0*(1-q0), q2*(1-q2))/normalizer bit for bit because division
+			// by a fixed non-zero value is monotone; this saves one division.
+			m0 := q0 * (1 - q0)
+			m2 := q2 * (1 - q2)
+			if proposedWeight <= total*(min(m0, m2)/normalizer) {
+				last.weight += item.weight
+				last.mean += (item.mean - last.mean) * float64(item.weight) / float64(last.weight)
+			} else {
+				weightSoFar += float64(last.weight)
+				out = append(out, last)
+				last = item
+			}
 		}
-		if addThis {
-			d.centroids[len(d.centroids)-1].add(buffer[i])
-		} else {
-			weightSoFar += float64(d.centroids[len(d.centroids)-1].weight)
-			d.centroids = append(d.centroids, buffer[i])
+		if n >= 3 {
+			// The final item never joins the previous centroid.
+			weightSoFar += float64(last.weight)
+			out = append(out, last)
+			last = buffer[n-1]
 		}
 	}
+	out = append(out, last)
+	d.centroids = out
 
 	if d.reverseMerge {
 		for i, j := 0, len(d.centroids)-1; i < j; i, j = i+1, j-1 {
 			d.centroids[i], d.centroids[j] = d.centroids[j], d.centroids[i]
 		}
 	}
+
+	sorted := true
+	hasNaN := false
+	for i := range d.centroids {
+		if d.centroids[i].mean != d.centroids[i].mean {
+			hasNaN = true
+			sorted = false
+		} else if i > 0 && d.centroids[i].mean < d.centroids[i-1].mean {
+			sorted = false
+		}
+	}
+	d.hasNaNMean = hasNaN
+	d.sortedMeans = sorted
+
+	d.prefixValid = false
+	d.quantValid = false
+	d.quantTreeOK = false
+	d.searchValid = false
 
 	d.min = min(d.min, d.centroids[0].mean)
 	d.max = max(d.max, d.centroids[len(d.centroids)-1].mean)

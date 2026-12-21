@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+// Package req is for the implementation of the Relative Error Quantiles sketch algorithm.
+//
+// See [Sketch].
 package req
 
 import (

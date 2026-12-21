@@ -30,8 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/apache/datasketches-go/common"
 	"github.com/apache/datasketches-go/internal"
@@ -173,6 +171,43 @@ func NewFrequencyItemsSketchFromSlice[C comparable](slc []byte, hasher common.It
 	}
 	// update the sketch, decoding counts in place
 	counts := slc[preBytes:itemsOffset]
+	if activeItems <= fis.curMapCap {
+		// Fast path: all active counters fit in the current table, so no update can
+		// resize or purge. Inserting in serialized order with the same hash/probe
+		// algorithm reproduces the exact table layout and values.
+		hm := fis.hashMap
+		mask := uint64(len(hm.keys) - 1)
+		states := hm.states
+		keys := hm.keys
+		values := hm.values
+		hasher := hm.hasher
+		for j := 0; j < activeItems; j++ {
+			count := int64(binary.LittleEndian.Uint64(counts[j<<3:]))
+			item := itemArray[j]
+			if fastItemIsNil(item) || count == 0 {
+				continue
+			}
+			if count < 0 {
+				return nil, fmt.Errorf("count may not be negative")
+			}
+			probe := hasher.Hash(item) & mask
+			drift := 1
+			for states[probe] != 0 && keys[probe] != item {
+				probe = (probe + 1) & mask
+				drift++
+			}
+			if states[probe] == 0 {
+				keys[probe] = item
+				values[probe] = count
+				states[probe] = int16(drift)
+				hm.numActive++
+			} else {
+				values[probe] += count
+			}
+		}
+		fis.streamWeight = streamWeight // override streamWeight due to updating
+		return fis, nil
+	}
 	for j := 0; j < activeItems; j++ {
 		count := int64(binary.LittleEndian.Uint64(counts[j<<3:]))
 		if err := fis.UpdateMany(itemArray[j], count); err != nil {
@@ -350,7 +385,7 @@ func (i *ItemsSketch[C]) Update(item C) error {
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that input strings are encoded as valid UTF-8.
 func (i *ItemsSketch[C]) UpdateMany(item C, count int64) error {
-	if internal.IsNil(item) || count == 0 {
+	if fastItemIsNil(item) || count == 0 {
 		return nil
 	}
 	if count < 0 {
@@ -411,21 +446,29 @@ func (i *ItemsSketch[C]) Merge(other *ItemsSketch[C]) (*ItemsSketch[C], error) {
 
 // ToString returns a String representation of this sketch
 func (i *ItemsSketch[C]) ToString() (string, error) {
-	var sb strings.Builder
 	//start the string with parameters of the sketch
 	serVer := _SER_VER //0
 	famID := internal.FamilyEnum.Frequency.Id
 	lgMaxMapSz := i.lgMaxMapSize
-	flags := 0
+	flags := int64(0)
 	if i.IsEmpty() {
 		flags = _EMPTY_FLAG_MASK
 	}
-	_, err := fmt.Fprintf(&sb, "%d,%d,%d,%d,%d,%d,", serVer, famID, lgMaxMapSz, flags, i.streamWeight, i.offset)
-	if err != nil {
-		return "", err
-	}
-	sb.WriteString(i.hashMap.serializeToString()) //numActive, curMaplen, key[i], value[i], ...
-	return sb.String(), nil
+	buf := make([]byte, 0, 64+i.hashMap.numActive*14)
+	buf = appendIntTo(buf, int64(serVer))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, int64(famID))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, int64(lgMaxMapSz))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, flags)
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, i.streamWeight)
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, i.offset)
+	buf = append(buf, ',')
+	buf = i.hashMap.appendSerializeToString(buf)
+	return bytesToString(buf), nil
 }
 
 // ToSlice returns a slice representation of this sketch.
@@ -505,40 +548,192 @@ func (i *ItemsSketch[C]) Reset() error {
 }
 
 func (i *ItemsSketch[C]) String() string {
-	var sb strings.Builder
-	sb.WriteString("FrequentItemsSketch:")
-	sb.WriteString("\n")
-	sb.WriteString("  Stream Length    : " + strconv.FormatInt(i.streamWeight, 10))
-	sb.WriteString("\n")
-	sb.WriteString("  Max Error Offset : " + strconv.FormatInt(i.offset, 10))
-	sb.WriteString("\n")
-	sb.WriteString(i.hashMap.String())
-	return sb.String()
+	buf := make([]byte, 0, 200+i.hashMap.numActive*64)
+	buf = append(buf, "FrequentItemsSketch:\n"...)
+	buf = append(buf, "  Stream Length    : "...)
+	buf = appendIntTo(buf, i.streamWeight)
+	buf = append(buf, '\n')
+	buf = append(buf, "  Max Error Offset : "...)
+	buf = appendIntTo(buf, i.offset)
+	buf = append(buf, '\n')
+	buf = i.hashMap.appendString(buf)
+	return bytesToString(buf)
 }
 
 func (i *ItemsSketch[C]) sortItems(threshold int64, errorType errorType) ([]RowItem[C], error) {
-	rowList := make([]RowItem[C], 0, i.hashMap.numActive)
-	iter := i.hashMap.iterator()
-	if errorType == ErrorTypeEnum.NoFalseNegatives {
-		for iter.next() {
-			est, lb, ub, err := i.frequencies(iter.getKey())
-			if err != nil {
-				return nil, err
+	hm := i.hashMap
+	numActive := hm.numActive
+	if numActive == 0 {
+		return make([]RowItem[C], 0, 0), nil
+	}
+	noFalseNeg := errorType == ErrorTypeEnum.NoFalseNegatives
+	n := len(hm.states)
+	mask := n - 1
+	off := i.offset
+	states := hm.states
+	values := hm.values
+	keys := hm.keys
+	reflexive := keysAreReflexive(keys)
+
+	// Selective thresholds usually match only a small fraction of the active items.
+	// Scan slots sequentially and collect the survivors with their golden-ratio iterator
+	// rank. If the result is small, sorting by rank restores the exact legacy input order
+	// before the est sort, avoiding a random-order pass and re-hashing every key.
+	cutoff := n / 32
+	if cutoff < 8 {
+		cutoff = 8
+	}
+	if cutoff > 256 {
+		cutoff = 256
+	}
+	if cutoff > numActive {
+		cutoff = numActive
+	}
+	var buf [256]freqCandidate
+	cands := buf[:0]
+	stride, inv := iteratorStrideAndInverse(n)
+	overflow := false
+	if reflexive {
+		for slot, st := range states {
+			if st <= 0 {
+				continue
 			}
-			if ub > threshold {
-				row := newRowItem[C](iter.getKey(), est, ub, lb)
-				rowList = append(rowList, row)
+			v := values[slot]
+			var keep bool
+			if noFalseNeg {
+				keep = v+off > threshold
+			} else {
+				keep = v > threshold
+			}
+			if !keep {
+				continue
+			}
+			if len(cands) >= cutoff {
+				overflow = true
+				break
+			}
+			cands = append(cands, freqCandidate{
+				rank: (uint64(slot) * uint64(inv)) & uint64(mask),
+				slot: int32(slot),
+				val:  v,
+			})
+		}
+	} else {
+		for slot, st := range states {
+			if st <= 0 {
+				continue
+			}
+			k := keys[slot]
+			v := values[slot]
+			if k != k {
+				v = 0
+			}
+			var keep bool
+			if noFalseNeg {
+				keep = v+off > threshold
+			} else {
+				keep = v > threshold
+			}
+			if !keep {
+				continue
+			}
+			if len(cands) >= cutoff {
+				overflow = true
+				break
+			}
+			cands = append(cands, freqCandidate{
+				rank: (uint64(slot) * uint64(inv)) & uint64(mask),
+				slot: int32(slot),
+				val:  v,
+			})
+		}
+	}
+	if !overflow {
+		rowList := make([]RowItem[C], 0, len(cands))
+		slices.SortFunc(cands, func(a, b freqCandidate) int {
+			if a.rank < b.rank {
+				return -1
+			}
+			if a.rank > b.rank {
+				return 1
+			}
+			return 0
+		})
+		for _, c := range cands {
+			v := c.val
+			lb := v
+			ub := v + off
+			est := ub
+			if v <= 0 {
+				est = 0
+			}
+			if noFalseNeg {
+				if ub > threshold {
+					rowList = append(rowList, newRowItem[C](keys[c.slot], est, ub, lb))
+				}
+			} else if lb > threshold {
+				rowList = append(rowList, newRowItem[C](keys[c.slot], est, ub, lb))
 			}
 		}
-	} else { //NO_FALSE_POSITIVES
-		for iter.next() {
-			est, lb, ub, err := i.frequencies(iter.getKey())
-			if err != nil {
-				return nil, err
+		slices.SortFunc(rowList, func(a, b RowItem[C]) int {
+			if a.est > b.est {
+				return -1
 			}
-			if lb > threshold {
-				row := newRowItem[C](iter.getKey(), est, ub, lb)
-				rowList = append(rowList, row)
+			if a.est < b.est {
+				return 1
+			}
+			return 0
+		})
+		return rowList, nil
+	}
+
+	// General path: visit slots in the same golden-ratio order as the legacy iterator,
+	// but read keys and values directly instead of hashing and probing each key again.
+	rowList := make([]RowItem[C], 0, numActive)
+	iPos := -stride
+	count := 0
+	if noFalseNeg {
+		for count < numActive {
+			iPos = (iPos + stride) & mask
+			if states[iPos] <= 0 {
+				continue
+			}
+			count++
+			k := keys[iPos]
+			v := values[iPos]
+			if !reflexive && k != k {
+				v = 0
+			}
+			lb := v
+			ub := v + off
+			est := ub
+			if v <= 0 {
+				est = 0
+			}
+			if ub > threshold {
+				rowList = append(rowList, newRowItem[C](k, est, ub, lb))
+			}
+		}
+	} else {
+		for count < numActive {
+			iPos = (iPos + stride) & mask
+			if states[iPos] <= 0 {
+				continue
+			}
+			count++
+			k := keys[iPos]
+			v := values[iPos]
+			if !reflexive && k != k {
+				v = 0
+			}
+			if v > threshold {
+				lb := v
+				ub := v + off
+				est := ub
+				if v <= 0 {
+					est = 0
+				}
+				rowList = append(rowList, newRowItem[C](k, est, ub, lb))
 			}
 		}
 	}

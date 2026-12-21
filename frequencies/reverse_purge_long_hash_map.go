@@ -167,15 +167,28 @@ func (r *reversePurgeLongHashMap) purge(sampleSize int) int64 {
 	return val
 }
 
-func (r *reversePurgeLongHashMap) serializeToString() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d,%d,", r.numActive, len(r.keys))
-	for i := 0; i < len(r.keys); i++ {
-		if r.states[i] != 0 {
-			fmt.Fprintf(&sb, "%d,%d,", r.keys[i], r.values[i])
+func (r *reversePurgeLongHashMap) appendSerializeToString(dst []byte) []byte {
+	dst = appendIntTo(dst, int64(r.numActive))
+	dst = append(dst, ',')
+	dst = appendIntTo(dst, int64(len(r.keys)))
+	dst = append(dst, ',')
+	states := r.states
+	keys := r.keys
+	values := r.values
+	for i, st := range states {
+		if st != 0 {
+			dst = appendIntFast(dst, keys[i])
+			dst = append(dst, ',')
+			dst = appendIntFast(dst, values[i])
+			dst = append(dst, ',')
 		}
 	}
-	return sb.String()
+	return dst
+}
+
+func (r *reversePurgeLongHashMap) serializeToString() string {
+	buf := make([]byte, 0, 32+r.numActive*16)
+	return bytesToString(r.appendSerializeToString(buf))
 }
 
 // adjustAllValuesBy adjust amount value by which to shift all values. Only keys corresponding to positive
@@ -319,17 +332,31 @@ func (s *reversePurgeLongHashMap) hashProbe(key int64) int {
 	return probe
 }
 
-func (s *reversePurgeLongHashMap) String() string {
-	var sb strings.Builder
-	sb.WriteString("ReversePurgeLongHashMap:\n")
-	fmt.Fprintf(&sb, "  %12s:%11s%20s %s\n", "Index", "States", "Values", "Keys")
-	for i := 0; i < len(s.keys); i++ {
-		if s.states[i] <= 0 {
+func (s *reversePurgeLongHashMap) appendString(dst []byte) []byte {
+	dst = append(dst, "ReversePurgeLongHashMap:\n"...)
+	dst = fmt.Appendf(dst, "  %12s:%11s%20s %s\n", "Index", "States", "Values", "Keys")
+	states := s.states
+	values := s.values
+	keys := s.keys
+	for i, st := range states {
+		if st <= 0 {
 			continue
 		}
-		fmt.Fprintf(&sb, "  %12d:%11d%20d %d\n", i, s.states[i], s.values[i], s.keys[i])
+		dst = append(dst, "  "...)
+		dst = appendPadIntTo(dst, int64(i), 12)
+		dst = append(dst, ':')
+		dst = appendPadIntTo(dst, int64(st), 11)
+		dst = appendPadIntTo(dst, values[i], 20)
+		dst = append(dst, ' ')
+		dst = appendIntFast(dst, keys[i])
+		dst = append(dst, '\n')
 	}
-	return sb.String()
+	return dst
+}
+
+func (s *reversePurgeLongHashMap) String() string {
+	buf := make([]byte, 0, 64+s.numActive*64)
+	return bytesToString(s.appendString(buf))
 }
 
 func newIteratorLong(keys []int64, values []int64, states []int16, numActive int) *iteratorLongHashMap {

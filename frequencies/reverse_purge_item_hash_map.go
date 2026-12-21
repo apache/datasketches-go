@@ -20,7 +20,6 @@ package frequencies
 import (
 	"fmt"
 	"math/bits"
-	"strings"
 
 	"github.com/apache/datasketches-go/common"
 	"github.com/apache/datasketches-go/internal"
@@ -78,7 +77,7 @@ func newReversePurgeItemHashMap[C comparable](mapSize int, hasher common.ItemSke
 }
 
 func (r *reversePurgeItemHashMap[C]) get(key C) (int64, error) {
-	if internal.IsNil(key) {
+	if fastItemIsNil(key) {
 		return 0, nil
 	}
 
@@ -175,15 +174,51 @@ func (r *reversePurgeItemHashMap[C]) purge(sampleSize int) int64 {
 	return val
 }
 
-func (r *reversePurgeItemHashMap[C]) serializeToString() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d,%d,", r.numActive, len(r.keys))
-	for i := 0; i < len(r.keys); i++ {
-		if r.states[i] != 0 {
-			fmt.Fprintf(&sb, "%v,%d,", r.keys[i], r.values[i])
+func (r *reversePurgeItemHashMap[C]) appendSerializeToString(dst []byte) []byte {
+	dst = appendIntTo(dst, int64(r.numActive))
+	dst = append(dst, ',')
+	dst = appendIntTo(dst, int64(len(r.keys)))
+	dst = append(dst, ',')
+	states := r.states
+	values := r.values
+	// Hoist the key-type switch out of the hot loop for the common concrete key types.
+	switch keys := any(r.keys).(type) {
+	case []string:
+		for i, st := range states {
+			if st != 0 {
+				dst = append(dst, keys[i]...)
+				dst = append(dst, ',')
+				dst = appendIntFast(dst, values[i])
+				dst = append(dst, ',')
+			}
+		}
+		return dst
+	case []int64:
+		for i, st := range states {
+			if st != 0 {
+				dst = appendIntFast(dst, keys[i])
+				dst = append(dst, ',')
+				dst = appendIntFast(dst, values[i])
+				dst = append(dst, ',')
+			}
+		}
+		return dst
+	}
+	keys := r.keys
+	for i, st := range states {
+		if st != 0 {
+			dst = appendItemTo(dst, keys[i])
+			dst = append(dst, ',')
+			dst = appendIntFast(dst, values[i])
+			dst = append(dst, ',')
 		}
 	}
-	return sb.String()
+	return dst
+}
+
+func (r *reversePurgeItemHashMap[C]) serializeToString() string {
+	buf := make([]byte, 0, 32+r.numActive*16)
+	return bytesToString(r.appendSerializeToString(buf))
 }
 
 // adjustAllValuesBy adjust amount value by which to shift all values. Only keys corresponding to positive
@@ -276,17 +311,63 @@ func (r *reversePurgeItemHashMap[C]) hashProbe(key C) int {
 	return int(probe)
 }
 
-func (s *reversePurgeItemHashMap[C]) String() string {
-	var sb strings.Builder
-	sb.WriteString("ReversePurgeItemHashMap:\n")
-	fmt.Fprintf(&sb, "  %12s:%11s%20s %s\n", "Index", "States", "Values", "Keys")
-	for i := 0; i < len(s.keys); i++ {
-		if s.states[i] <= 0 {
+func (s *reversePurgeItemHashMap[C]) appendString(dst []byte) []byte {
+	dst = append(dst, "ReversePurgeItemHashMap:\n"...)
+	dst = fmt.Appendf(dst, "  %12s:%11s%20s %s\n", "Index", "States", "Values", "Keys")
+	states := s.states
+	values := s.values
+	switch keys := any(s.keys).(type) {
+	case []string:
+		for i, st := range states {
+			if st <= 0 {
+				continue
+			}
+			dst = append(dst, "  "...)
+			dst = appendPadIntTo(dst, int64(i), 12)
+			dst = append(dst, ':')
+			dst = appendPadIntTo(dst, int64(st), 11)
+			dst = appendPadIntTo(dst, values[i], 20)
+			dst = append(dst, ' ')
+			dst = append(dst, keys[i]...)
+			dst = append(dst, '\n')
+		}
+		return dst
+	case []int64:
+		for i, st := range states {
+			if st <= 0 {
+				continue
+			}
+			dst = append(dst, "  "...)
+			dst = appendPadIntTo(dst, int64(i), 12)
+			dst = append(dst, ':')
+			dst = appendPadIntTo(dst, int64(st), 11)
+			dst = appendPadIntTo(dst, values[i], 20)
+			dst = append(dst, ' ')
+			dst = appendIntFast(dst, keys[i])
+			dst = append(dst, '\n')
+		}
+		return dst
+	}
+	keys := s.keys
+	for i, st := range states {
+		if st <= 0 {
 			continue
 		}
-		fmt.Fprintf(&sb, "  %12d:%11d%20d %v\n", i, s.states[i], s.values[i], s.keys[i])
+		dst = append(dst, "  "...)
+		dst = appendPadIntTo(dst, int64(i), 12)
+		dst = append(dst, ':')
+		dst = appendPadIntTo(dst, int64(st), 11)
+		dst = appendPadIntTo(dst, values[i], 20)
+		dst = append(dst, ' ')
+		dst = appendItemTo(dst, keys[i])
+		dst = append(dst, '\n')
 	}
-	return sb.String()
+	return dst
+}
+
+func (s *reversePurgeItemHashMap[C]) String() string {
+	buf := make([]byte, 0, 64+s.numActive*64)
+	return bytesToString(s.appendString(buf))
 }
 
 func newIteratorItems[C comparable](keys []C, values []int64, states []int16, numActive int) *iteratorItemHashMap[C] {

@@ -17,10 +17,6 @@
 
 package frequencies
 
-import (
-	"fmt"
-)
-
 type Row struct {
 	item int64
 	est  int64
@@ -54,7 +50,14 @@ func newRowItem[C comparable](item C, estimate int64, ub int64, lb int64) RowIte
 }
 
 func (r *Row) String() string {
-	return fmt.Sprintf("  %20d%20d%20d %d", r.est, r.ub, r.lb, r.item)
+	buf := make([]byte, 0, 80)
+	buf = append(buf, "  "...)
+	buf = appendPadIntTo(buf, r.est, 20)
+	buf = appendPadIntTo(buf, r.ub, 20)
+	buf = appendPadIntTo(buf, r.lb, 20)
+	buf = append(buf, ' ')
+	buf = appendIntFast(buf, r.item)
+	return bytesToString(buf)
 }
 
 func (r *Row) GetItem() int64 {
@@ -74,7 +77,14 @@ func (r *Row) GetLowerBound() int64 {
 }
 
 func (r *RowItem[C]) String() string {
-	return fmt.Sprintf("  %20d%20d%20d %v", r.est, r.ub, r.lb, r.item)
+	buf := make([]byte, 0, 96)
+	buf = append(buf, "  "...)
+	buf = appendPadIntTo(buf, r.est, 20)
+	buf = appendPadIntTo(buf, r.ub, 20)
+	buf = appendPadIntTo(buf, r.lb, 20)
+	buf = append(buf, ' ')
+	buf = appendItemTo(buf, r.item)
+	return bytesToString(buf)
 }
 
 func (r *RowItem[C]) GetItem() C {

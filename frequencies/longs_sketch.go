@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -155,6 +156,45 @@ func NewLongsSketchFromSlice(slc []byte) (*LongsSketch, error) {
 	itemsOffset := preBytes + (activeItems << 3)
 	counts := slc[preBytes:itemsOffset]
 	items := slc[itemsOffset:reqBytes]
+	if activeItems <= fls.curMapCap {
+		// Fast path: all active counters fit in the current table, so no update can
+		// resize or purge. Inserting in serialized order with the same hash/probe
+		// algorithm reproduces the exact table layout and values.
+		hm := fls.hashMap
+		mask := uint64(len(hm.keys) - 1)
+		states := hm.states
+		keys := hm.keys
+		values := hm.values
+		for i := 0; i < activeItems; i++ {
+			count := int64(binary.LittleEndian.Uint64(counts[i<<3:]))
+			if count == 0 {
+				continue
+			}
+			if count < 0 {
+				return nil, errors.New("count may not be negative")
+			}
+			key := int64(binary.LittleEndian.Uint64(items[i<<3:]))
+			probe := uint64(hashFn(key)) & mask
+			drift := 1
+			for states[probe] != 0 && keys[probe] != key {
+				probe = (probe + 1) & mask
+				drift++
+				if drift >= reversePurgeLongHashMapDriftLimit {
+					return nil, errors.New("drift >= driftLimit")
+				}
+			}
+			if states[probe] == 0 {
+				keys[probe] = key
+				values[probe] = count
+				states[probe] = int16(drift)
+				hm.numActive++
+			} else {
+				values[probe] += count
+			}
+		}
+		fls.streamWeight = streamWeight //override streamWeight due to updating
+		return fls, nil
+	}
 	for i := 0; i < activeItems; i++ {
 		count := int64(binary.LittleEndian.Uint64(counts[i<<3:]))
 		item := int64(binary.LittleEndian.Uint64(items[i<<3:]))
@@ -172,6 +212,178 @@ func NewLongsSketchFromSlice(slc []byte) (*LongsSketch, error) {
 //
 // str is a string representation of a sketch of this class.
 func NewLongsSketchFromString(str string) (*LongsSketch, error) {
+	if sk, ok := newLongsSketchFromStringFast(str); ok {
+		return sk, nil
+	}
+	return newLongsSketchFromStringSlow(str)
+}
+
+// newLongsSketchFromStringFast parses the canonical decimal serialization produced by
+// ToString without allocating split token slices or running per-item UpdateMany checks.
+// Any deviation from the canonical valid form returns ok=false so the original parser
+// produces the exact legacy error or edge-case behavior.
+func newLongsSketchFromStringFast(str string) (*LongsSketch, bool) {
+	if len(str) < 1 {
+		return nil, false
+	}
+	end := len(str)
+	if str[end-1] == ',' {
+		end--
+	}
+	pos := 0
+	nextPreamble := func() (uint64, bool) {
+		v, p, ok := parseUintFast(str, pos, end)
+		if !ok || p >= end || str[p] != ',' {
+			return 0, false
+		}
+		pos = p + 1
+		return v, true
+	}
+	serVe, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	famID, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	lgMax, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	flags, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	streamWt, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	offTok, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	numActiveTok, ok := nextPreamble()
+	if !ok {
+		return nil, false
+	}
+	// token 7 (map length) may be followed by the first key/value pair.
+	lengthTok, p, ok := parseUintFast(str, pos, end)
+	if !ok {
+		return nil, false
+	}
+	hadComma := p < end
+	pos = p
+	if hadComma {
+		pos++
+	}
+	if serVe != _SER_VER || famID != uint64(internal.FamilyEnum.Frequency.Id) {
+		return nil, false
+	}
+	if flags&_EMPTY_FLAG_MASK != 0 {
+		return nil, false
+	}
+	if streamWt == 0 || streamWt > math.MaxInt64 {
+		return nil, false
+	}
+	if offTok > math.MaxInt64 {
+		return nil, false
+	}
+	if lgMax < _LG_MIN_MAP_SIZE || lgMax > 30 {
+		return nil, false
+	}
+	if numActiveTok > math.MaxInt32 {
+		return nil, false
+	}
+	// length token must be a power of two of at least the minimum table size.
+	if lengthTok < 1<<_LG_MIN_MAP_SIZE || lengthTok > 1<<30 || lengthTok&(lengthTok-1) != 0 {
+		return nil, false
+	}
+	lgCur := bits.TrailingZeros64(lengthTok)
+	if lgCur < _LG_MIN_MAP_SIZE || lgCur > int(lgMax) {
+		return nil, false
+	}
+	numActive := int(numActiveTok)
+	mapSize := int(lengthTok)
+	loadThreshold := int(float64(mapSize) * reversePurgeLongHashMapLoadFactor)
+	if numActive > loadThreshold {
+		return nil, false
+	}
+	if numActive == 0 {
+		if hadComma || pos != end {
+			return nil, false
+		}
+	} else {
+		if !hadComma || pos >= end {
+			return nil, false
+		}
+		if strings.Count(str[pos:end], ",")+1 != 2*numActive {
+			return nil, false
+		}
+	}
+
+	hm, err := newReversePurgeLongHashMap(mapSize)
+	if err != nil {
+		return nil, false
+	}
+	if numActive > 0 {
+		mask := uint64(mapSize - 1)
+		states := hm.states
+		keys := hm.keys
+		values := hm.values
+		for i := 0; i < numActive; i++ {
+			keyTok, p, ok := parseUintFast(str, pos, end)
+			if !ok || p >= end || str[p] != ',' {
+				return nil, false
+			}
+			pos = p + 1
+			valTok, p, ok := parseUintFast(str, pos, end)
+			if !ok {
+				return nil, false
+			}
+			pos = p
+			if i != numActive-1 {
+				if pos >= end || str[pos] != ',' {
+					return nil, false
+				}
+				pos++
+			} else if pos != end {
+				return nil, false
+			}
+			key := int64(keyTok)
+			value := int64(valTok)
+			probe := uint64(hashFn(key)) & mask
+			drift := 1
+			for states[probe] != 0 && keys[probe] != key {
+				probe = (probe + 1) & mask
+				drift++
+				if drift >= reversePurgeLongHashMapDriftLimit {
+					return nil, false
+				}
+			}
+			if states[probe] == 0 {
+				keys[probe] = key
+				values[probe] = value
+				states[probe] = int16(drift)
+				hm.numActive++
+			} else {
+				values[probe] += value
+			}
+		}
+	}
+	maxMapCap := int(float64(uint64(1)<<lgMax) * reversePurgeLongHashMapLoadFactor)
+	sk := &LongsSketch{
+		lgMaxMapSize: int(lgMax),
+		curMapCap:    hm.getCapacity(),
+		offset:       int64(offTok),
+		streamWeight: int64(streamWt),
+		sampleSize:   min(_SAMPLE_SIZE, maxMapCap),
+		hashMap:      hm,
+	}
+	return sk, true
+}
+
+func newLongsSketchFromStringSlow(str string) (*LongsSketch, error) {
 	if len(str) < 1 {
 		return nil, errors.New("string is empty")
 	}
@@ -472,21 +684,29 @@ func (s *LongsSketch) Merge(other *LongsSketch) (*LongsSketch, error) {
 
 // ToString returns a String representation of this sketch
 func (s *LongsSketch) ToString() (string, error) {
-	var sb strings.Builder
 	//start the string with parameters of the sketch
 	serVer := _SER_VER //0
 	famID := internal.FamilyEnum.Frequency.Id
 	lgMaxMapSz := s.lgMaxMapSize
-	flags := 0
+	flags := int64(0)
 	if s.IsEmpty() {
 		flags = _EMPTY_FLAG_MASK
 	}
-	_, err := fmt.Fprintf(&sb, "%d,%d,%d,%d,%d,%d,", serVer, famID, lgMaxMapSz, flags, s.streamWeight, s.offset)
-	if err != nil {
-		return "", err
-	}
-	sb.WriteString(s.hashMap.serializeToString()) //numActive, curMaplen, key[i], value[i], ...
-	return sb.String(), nil
+	buf := make([]byte, 0, 64+s.hashMap.numActive*10)
+	buf = appendIntTo(buf, int64(serVer))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, int64(famID))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, int64(lgMaxMapSz))
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, flags)
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, s.streamWeight)
+	buf = append(buf, ',')
+	buf = appendIntTo(buf, s.offset)
+	buf = append(buf, ',')
+	buf = s.hashMap.appendSerializeToString(buf)
+	return bytesToString(buf), nil
 }
 
 // ToSlice returns a slice representation of this sketch
@@ -553,40 +773,137 @@ func (s *LongsSketch) Reset() {
 }
 
 func (s *LongsSketch) String() string {
-	var sb strings.Builder
-	sb.WriteString("FrequentLongsSketch:")
-	sb.WriteString("\n")
-	sb.WriteString("  Stream Length    : " + strconv.FormatInt(s.streamWeight, 10))
-	sb.WriteString("\n")
-	sb.WriteString("  Max Error Offset : " + strconv.FormatInt(s.offset, 10))
-	sb.WriteString("\n")
-	sb.WriteString(s.hashMap.String())
-	return sb.String()
+	buf := make([]byte, 0, 200+s.hashMap.numActive*64)
+	buf = append(buf, "FrequentLongsSketch:\n"...)
+	buf = append(buf, "  Stream Length    : "...)
+	buf = appendIntTo(buf, s.streamWeight)
+	buf = append(buf, '\n')
+	buf = append(buf, "  Max Error Offset : "...)
+	buf = appendIntTo(buf, s.offset)
+	buf = append(buf, '\n')
+	buf = s.hashMap.appendString(buf)
+	return bytesToString(buf)
 }
 
 func (s *LongsSketch) sortItems(threshold int64, errorType errorType) ([]Row, error) {
-	rowList := make([]Row, 0, s.hashMap.numActive)
-	iter := s.hashMap.iterator()
-	if errorType == ErrorTypeEnum.NoFalseNegatives {
-		for iter.next() {
-			est, lb, ub, err := s.frequencies(iter.getKey())
-			if err != nil {
-				return nil, err
+	hm := s.hashMap
+	numActive := hm.numActive
+	if numActive == 0 {
+		return make([]Row, 0, 0), nil
+	}
+	noFalseNeg := errorType == ErrorTypeEnum.NoFalseNegatives
+	n := len(hm.states)
+	mask := n - 1
+	off := s.offset
+	states := hm.states
+	values := hm.values
+	keys := hm.keys
+
+	// Selective thresholds usually match only a small fraction of the active items.
+	// Scan slots sequentially and collect the survivors with their golden-ratio iterator
+	// rank. If the result is small, sorting by rank restores the exact legacy input order
+	// before the est sort, avoiding a random-order pass and re-hashing every key.
+	cutoff := n / 32
+	if cutoff < 8 {
+		cutoff = 8
+	}
+	if cutoff > 256 {
+		cutoff = 256
+	}
+	if cutoff > numActive {
+		cutoff = numActive
+	}
+	var buf [256]freqCandidate
+	cands := buf[:0]
+	stride, inv := iteratorStrideAndInverse(n)
+	overflow := false
+	for slot, st := range states {
+		if st <= 0 {
+			continue
+		}
+		v := values[slot]
+		var keep bool
+		if noFalseNeg {
+			keep = v+off > threshold
+		} else {
+			keep = v > threshold
+		}
+		if !keep {
+			continue
+		}
+		if len(cands) >= cutoff {
+			overflow = true
+			break
+		}
+		cands = append(cands, freqCandidate{
+			rank: (uint64(slot) * uint64(inv)) & uint64(mask),
+			slot: int32(slot),
+			val:  v,
+		})
+	}
+	if !overflow {
+		rowList := make([]Row, 0, len(cands))
+		slices.SortFunc(cands, func(a, b freqCandidate) int {
+			if a.rank < b.rank {
+				return -1
 			}
-			if ub > threshold {
-				row := newRow(iter.getKey(), est, ub, lb)
-				rowList = append(rowList, row)
+			if a.rank > b.rank {
+				return 1
+			}
+			return 0
+		})
+		for _, c := range cands {
+			v := c.val
+			est := v + off
+			if noFalseNeg {
+				if est > threshold {
+					rowList = append(rowList, newRow(keys[c.slot], est, est, v))
+				}
+			} else if v > threshold {
+				rowList = append(rowList, newRow(keys[c.slot], est, est, v))
 			}
 		}
-	} else { //NO_FALSE_POSITIVES
-		for iter.next() {
-			est, lb, ub, err := s.frequencies(iter.getKey())
-			if err != nil {
-				return nil, err
+		slices.SortFunc(rowList, func(a, b Row) int {
+			if a.est > b.est {
+				return -1
 			}
-			if lb > threshold {
-				row := newRow(iter.getKey(), est, ub, lb)
-				rowList = append(rowList, row)
+			if a.est < b.est {
+				return 1
+			}
+			return 0
+		})
+		return rowList, nil
+	}
+
+	// General path: visit slots in the same golden-ratio order as the legacy iterator,
+	// but read keys and values directly instead of hashing and probing each key again.
+	rowList := make([]Row, 0, numActive)
+	i := -stride
+	count := 0
+	if noFalseNeg {
+		for count < numActive {
+			i = (i + stride) & mask
+			if states[i] <= 0 {
+				continue
+			}
+			count++
+			v := values[i]
+			est := v + off
+			if est > threshold {
+				rowList = append(rowList, newRow(keys[i], est, est, v))
+			}
+		}
+	} else {
+		for count < numActive {
+			i = (i + stride) & mask
+			if states[i] <= 0 {
+				continue
+			}
+			count++
+			v := values[i]
+			if v > threshold {
+				est := v + off
+				rowList = append(rowList, newRow(keys[i], est, est, v))
 			}
 		}
 	}

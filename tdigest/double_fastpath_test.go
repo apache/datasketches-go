@@ -30,6 +30,45 @@ import (
 	"testing"
 )
 
+func TestLookupCacheAdmission(t *testing.T) {
+	d := benchBuild(10000, DefaultK, benchValues(10000))
+	for round := 0; round < 2; round++ {
+		d.compress()
+		for i := 0; i <= uncachedLookups; i++ {
+			if round == 0 && (d.quantWeights != nil || d.quantTree != nil) {
+				t.Fatal("allocated quantile index before repeated queries")
+			}
+			got, err := d.Quantile(0.6)
+			want, wantErr := fpNaiveQuantile(d, 0.6)
+			if err != nil || wantErr != nil || !fpBitsEqual(got, want) {
+				t.Fatalf("quantile query %d: got %v (%v), want %v (%v)", i, got, err, want, wantErr)
+			}
+			if d.quantValid != (i == uncachedLookups) || d.quantTreeOK != d.quantValid {
+				t.Fatalf("unexpected quantile cache state after query %d", i+1)
+			}
+		}
+		if d.prefixValid || d.searchValid {
+			t.Fatal("quantile queries warmed the rank index")
+		}
+		for i := 0; i <= uncachedLookups; i++ {
+			if round == 0 && (d.prefix != nil || d.searchTree != nil) {
+				t.Fatal("allocated rank index before repeated queries")
+			}
+			got, err := d.Rank(1)
+			want, wantErr := fpNaiveRank(d, 1)
+			if err != nil || wantErr != nil || !fpBitsEqual(got, want) {
+				t.Fatalf("rank query %d: got %v (%v), want %v (%v)", i, got, err, want, wantErr)
+			}
+			if d.prefixValid != (i == uncachedLookups) || d.searchValid != d.prefixValid {
+				t.Fatalf("unexpected rank cache state after query %d", i+1)
+			}
+		}
+		if err := d.Update(2); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func fpErrStr(err error) string {
 	if err == nil {
 		return "<nil>"

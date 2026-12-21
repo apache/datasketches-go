@@ -96,6 +96,10 @@ func (s scaleFunction) z(compression, n float64) float64 {
 	return 4*math.Log(n/compression) + 24
 }
 
+// A few percentiles per snapshot should not allocate lookup tables.
+// BenchmarkDoubleQuantileBatch puts the crossover around ten lookups at k=200.
+const uncachedLookups = 10
+
 // Double provides an implementation of t-Digest double precision type for estimating quantiles and ranks.
 // This implementation is based on the paper:
 // Ted Dunning, Otmar Ertl. "Extremely Accurate Quantiles Using t-Digests"
@@ -118,6 +122,8 @@ type Double struct {
 	// whenever centroids are rebuilt.
 	prefix       []float64 // len(centroids)+1: prefix[i] = sum(weights[:i]), sequential float64 adds
 	prefixValid  bool
+	rankLookups  uint8
+	quantLookups uint8
 	quantWeights []float64 // weightSoFar before each centroid gap, sequential float64 adds
 	quantValid   bool
 	searchTree   []float64 // Eytzinger boundary values for lower_bound over centroid means
@@ -376,7 +382,11 @@ func (d *Double) Rank(value float64) (float64, error) {
 
 	n := len(d.centroids)
 	var lowerIdx, upperIdx int
-	if !d.hasNaNMean {
+	useIndex := d.rankLookups >= uncachedLookups
+	if !useIndex {
+		d.rankLookups++
+	}
+	if useIndex && !d.hasNaNMean {
 		// lower_bound: first centroid mean >= value, by a branchless descent of
 		// an Eytzinger boundary tree over the sorted means. Every level has the
 		// same fixed cost, so random lookups avoid misprediction stalls.
@@ -423,9 +433,8 @@ func (d *Double) Rank(value float64) (float64, error) {
 			lowerIdx--
 		}
 	} else {
-		// NaN centroid means (possible through arithmetic overflow) break the
-		// ordering assumptions; reproduce the former two sort.Search probes and
-		// adjustments exactly, with the comparisons kept branchless.
+		// Probe the centroids directly for occasional queries. NaN means
+		// also require the original probe order regardless of query count.
 		lo, hi := 0, n
 		for lo < hi {
 			mid := int(uint(lo+hi) >> 1)
@@ -472,7 +481,7 @@ func (d *Double) Rank(value float64) (float64, error) {
 	// sequential float64 partial sum is exact and a difference of cached
 	// prefix sums equals the sequential loop result bit for bit. Larger
 	// totals keep the original sequential accumulation.
-	if d.centroidsWeight <= 1<<53 {
+	if useIndex && d.centroidsWeight <= 1<<53 {
 		if !d.prefixValid || len(d.prefix) != n+1 {
 			d.buildPrefix()
 		}
@@ -546,10 +555,51 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 		return d.max - (float64(d.centroidsWeight)-float64(weight)-1.0)/(lastWeight/2.0-1.0)*(d.max-d.centroids[len(d.centroids)-1].mean), nil
 	}
 
-	// interpolate between extremes. quantWeights[i] caches the exact
-	// sequential weightSoFar value of the former linear scan; the scan's test
-	// (weightSoFar + dw > weight) is exactly quantWeights[i+1] > weight.
 	n := len(d.centroids)
+	i, weightSoFar := d.quantileGap(weight)
+	if i < n-1 {
+		dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2.0
+		// the target weight is between centroids i and i+1
+		var leftWeight float64
+		if d.centroids[i].weight == 1 {
+			if weight-weightSoFar < 0.5 {
+				return d.centroids[i].mean, nil
+			}
+			leftWeight = 0.5
+		}
+		var rightWeight float64
+		if d.centroids[i+1].weight == 1 {
+			if weightSoFar+dw-weight <= 0.5 {
+				return d.centroids[i+1].mean, nil
+			}
+			rightWeight = 0.5
+		}
+		w1 := weight - weightSoFar - leftWeight
+		w2 := weightSoFar + dw - weight - rightWeight
+		return weightedAverage(d.centroids[i].mean, w2, d.centroids[i+1].mean, w1), nil
+	}
+
+	w1 := weight - float64(d.centroidsWeight) - float64(d.centroids[n-1].weight)/2.0
+	w2 := float64(d.centroids[n-1].weight)/2.0 - w1
+	return weightedAverage(d.centroids[n-1].mean, w1, d.max, w2), nil
+}
+
+// quantileGap returns the gap containing weight and its starting weight.
+// Both paths accumulate weights in the same order to preserve rounding.
+func (d *Double) quantileGap(weight float64) (int, float64) {
+	n := len(d.centroids)
+	if d.quantLookups < uncachedLookups {
+		d.quantLookups++
+		start := float64(d.centroids[0].weight) / 2
+		for i := 0; i < n-1; i++ {
+			dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2
+			if start+dw > weight {
+				return i, start
+			}
+			start += dw
+		}
+		return n - 1, start
+	}
 	if !d.quantValid || len(d.quantWeights) != n {
 		d.buildQuantileWeights()
 	}
@@ -577,32 +627,9 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 	}
 	pos := idx - m
 	if pos < blen {
-		i := pos
-		weightSoFar := ws[i]
-		dw := (float64(d.centroids[i].weight) + float64(d.centroids[i+1].weight)) / 2.0
-		// the target weight is between centroids i and i+1
-		var leftWeight float64
-		if d.centroids[i].weight == 1 {
-			if weight-weightSoFar < 0.5 {
-				return d.centroids[i].mean, nil
-			}
-			leftWeight = 0.5
-		}
-		var rightWeight float64
-		if d.centroids[i+1].weight == 1 {
-			if weightSoFar+dw-weight <= 0.5 {
-				return d.centroids[i+1].mean, nil
-			}
-			rightWeight = 0.5
-		}
-		w1 := weight - weightSoFar - leftWeight
-		w2 := weightSoFar + dw - weight - rightWeight
-		return weightedAverage(d.centroids[i].mean, w2, d.centroids[i+1].mean, w1), nil
+		return pos, ws[pos]
 	}
-
-	w1 := weight - float64(d.centroidsWeight) - float64(d.centroids[n-1].weight)/2.0
-	w2 := float64(d.centroids[n-1].weight)/2.0 - w1
-	return weightedAverage(d.centroids[n-1].mean, w1, d.max, w2), nil
+	return n - 1, ws[n-1]
 }
 
 // buildSearchTree fills the Eytzinger boundary tree of size m (a power of two
@@ -861,6 +888,8 @@ func (d *Double) mergeSorted(buffer []doublePrecisionCentroid, weight uint64) {
 	d.sortedMeans = sorted
 
 	d.prefixValid = false
+	d.rankLookups = 0
+	d.quantLookups = 0
 	d.quantValid = false
 	d.quantTreeOK = false
 	d.searchValid = false

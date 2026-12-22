@@ -965,6 +965,62 @@ func TestDouble_CDF(t *testing.T) {
 	})
 }
 
+func TestDouble_CDFMatchesRank(t *testing.T) {
+	const n = 20_000
+	tests := []struct {
+		name  string
+		n     int
+		value func(rng *rand.Rand) float64
+	}{
+		{"Single Value", 1, func(*rand.Rand) float64 { return 1 }},
+		{"Buffered Only", 100, func(rng *rand.Rand) float64 { return rng.Float64() }},
+		{"Uniform", n, func(rng *rand.Rand) float64 { return rng.Float64() }},
+		{"Skewed", n, func(rng *rand.Rand) float64 { return math.Exp(3 * rng.NormFloat64()) }},
+		{"Duplicates", n, func(rng *rand.Rand) float64 { return float64(rng.Intn(20)) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(1))
+			sk, err := NewDouble(DefaultK)
+			assert.NoError(t, err)
+			for i := 0; i < tt.n; i++ {
+				assert.NoError(t, sk.Update(tt.value(rng)))
+			}
+
+			// Outside the range, on the extremes, on every centroid mean, and between them.
+			points := []float64{sk.min - 1, sk.min, sk.max, sk.max + 1}
+			var prev float64
+			for c := range sk.All() {
+				points = append(points, c.Mean, (prev+c.Mean)/2)
+				prev = c.Mean
+			}
+			slices.Sort(points)
+			points = slices.Compact(points)
+
+			cdf, err := sk.CDF(points)
+			assert.NoError(t, err)
+			assert.Len(t, cdf, len(points)+1)
+			for i, p := range points {
+				rank, err := sk.Rank(p)
+				assert.NoError(t, err)
+				assert.Equal(t, math.Float64bits(rank), math.Float64bits(cdf[i]), "split point %v", p)
+			}
+			assert.Equal(t, 1.0, cdf[len(points)])
+		})
+	}
+}
+
+func TestWeightCursor(t *testing.T) {
+	centroids := []doublePrecisionCentroid{{10, 1}, {20, 2}, {30, 4}, {40, 2}, {50, 1}}
+
+	var cursor weightCursor
+	assert.Equal(t, 0.0, cursor.advance(centroids, 0))
+	assert.Equal(t, 1.0, cursor.advance(centroids, 1))
+	assert.Equal(t, 1.0, cursor.advance(centroids, 1))
+	assert.Equal(t, 9.0, cursor.advance(centroids, 4))
+	assert.Equal(t, 3.0, cursor.advance(centroids, 2)) // moving back starts over
+}
+
 func TestDouble_String(t *testing.T) {
 	t.Run("Empty Without Centroids", func(t *testing.T) {
 		sk, err := NewDouble(DefaultK)

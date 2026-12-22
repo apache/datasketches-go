@@ -515,8 +515,9 @@ func (s *Sketch) Ranks(quantiles []float32, opts ...SearchCriteriaOptionFunc) ([
 
 	length := len(quantiles)
 	ranks := make([]float64, 0, length)
-	hasNaN := slices.ContainsFunc(quantiles, func(v float32) bool { return math.IsNaN(float64(v)) })
-	if quantilesutils.IsScanCheaper(length, s.sortedView.NumRetained()) && slices.IsSorted(quantiles) && !hasNaN {
+	// slices.IsSorted places NaNs first. Let the scalar path handle them.
+	if quantilesutils.IsScanCheaper(length, s.sortedView.NumRetained()) &&
+		!math.IsNaN(float64(quantiles[0])) && slices.IsSorted(quantiles) {
 		options := &searchCriteria{
 			isInclusive: true,
 		}

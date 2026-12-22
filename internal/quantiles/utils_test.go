@@ -24,6 +24,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestIsScanCheaper(t *testing.T) {
+	assert.False(t, IsScanCheaper(0, 100))
+	assert.False(t, IsScanCheaper(1, 0))
+	assert.False(t, IsScanCheaper(100, 1))
+	assert.False(t, IsScanCheaper(100, 3))
+	// 150 retained items give eight search levels. At 25 queries
+	// both estimates are 200, so keep the shared search on a tie.
+	assert.False(t, IsScanCheaper(25, 150))
+	assert.True(t, IsScanCheaper(26, 150))
+	assert.True(t, IsScanCheaper(math.MaxInt, 150))
+}
+
 func TestValidateSplitPoints(t *testing.T) {
 	tests := []struct {
 		name    string

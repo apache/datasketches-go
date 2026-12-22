@@ -296,5 +296,15 @@ func TestLaneKLLCustomComparator(t *testing.T) {
 		got, err := sk.GetRanks(queries, inclusive)
 		require.NoError(t, err)
 		assert.InDeltaSlice(t, want, got, 1e-9)
+		// A single query and a reversed batch take the shared search path.
+		single, err := sk.GetRanks([]string{"C"}, inclusive)
+		require.NoError(t, err)
+		assert.InDelta(t, want[5], single[0], 1e-9)
+		reversed := slices.Clone(queries)
+		slices.Reverse(reversed)
+		slices.Reverse(want)
+		got, err = sk.GetRanks(reversed, inclusive)
+		require.NoError(t, err)
+		assert.InDeltaSlice(t, want, got, 1e-9)
 	}
 }

@@ -66,8 +66,14 @@ func ComputeNaturalRank(normalizedRank float64, totalN uint64, inclusive bool) i
 	return int64(math.Floor(naturalRank))
 }
 
-// IsScanCheaper reports whether answering ordered queries in one pass over the
-// retained items takes fewer comparisons than a binary search for each query.
+// IsScanCheaper estimates when to try an ordered scan, for example when
+// computing a CDF at many histogram boundaries. For q queries and r retained
+// items, checking order costs at most q comparisons. The scan then advances
+// at most r times and stops once per query, for roughly r + 2q steps total.
+// Estimate separate searches at q * bits.Len(r) steps. This models work,
+// not elapsed time: searches can stop early and comparator costs vary.
 func IsScanCheaper(numQueries, numRetained int) bool {
-	return numQueries+numRetained < numQueries*bits.Len(uint(numRetained))
+	// Rearrange r + 2q < q * bits.Len(r) to avoid overflowing int.
+	savedSteps := bits.Len(uint(numRetained)) - 2
+	return savedSteps > 0 && numQueries > numRetained/savedSteps
 }

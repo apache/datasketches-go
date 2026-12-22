@@ -19,18 +19,10 @@ package quantiles
 
 import (
 	"errors"
-	"math/bits"
 
 	"github.com/apache/datasketches-go/internal"
 	quantilesutils "github.com/apache/datasketches-go/internal/quantiles"
 )
-
-func batchSweepBeneficial(numQueries, numRetained int) bool {
-	if numQueries < 2 || numRetained < 2 {
-		return false
-	}
-	return numQueries*bits.Len(uint(numRetained)) >= numQueries+numRetained
-}
 
 var ErrEmpty = errors.New("operation is undefined for an empty sketch")
 
@@ -99,48 +91,19 @@ func (s *NumericSortedView[T]) Rank(quantile T, isInclusive bool) (float64, erro
 	if s.IsEmpty() {
 		return 0, ErrEmpty
 	}
-	if quantile != quantile {
-		// Preserve the legacy search result for NaN queries, which are not
-		// ordered by the comparison predicate.
-		crit := internal.InequalityLT
-		if isInclusive {
-			crit = internal.InequalityLE
-		}
-		index, err := internal.FindWithInequality[T](s.quantiles, 0, len(s.quantiles)-1, quantile, crit, func(t1 T, t2 T) bool {
-			return t1 < t2
-		})
-		if err != nil {
-			return 0, err
-		}
-		if index == -1 {
-			return 0, nil
-		}
-		return float64(s.cumWeights[index]) / float64(s.n), nil
+
+	crit := internal.InequalityLT
+	if isInclusive {
+		crit = internal.InequalityLE
 	}
 
-	qs := s.quantiles
-	lo, hi := 0, len(qs)
-	if isInclusive {
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
-			if qs[mid] <= quantile {
-				lo = mid + 1
-			} else {
-				hi = mid
-			}
-		}
-	} else {
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
-			if qs[mid] < quantile {
-				lo = mid + 1
-			} else {
-				hi = mid
-			}
-		}
+	index, err := internal.FindWithInequality[T](s.quantiles, 0, len(s.quantiles)-1, quantile, crit, func(t1 T, t2 T) bool {
+		return t1 < t2
+	})
+	if err != nil {
+		return 0, err
 	}
-	index := lo - 1
-	if index < 0 {
+	if index == -1 {
 		return 0, nil //LT case: quantile <= minQuantile; LE case: quantile < minQuantile
 	}
 	return float64(s.cumWeights[index]) / float64(s.n), nil
@@ -169,31 +132,21 @@ func (s *NumericSortedView[T]) Quantile(rank float64, isInclusive bool) (T, erro
 	}
 
 	naturalRank := quantilesutils.ComputeNaturalRank(rank, uint64(s.n), isInclusive)
-	cumWeights := s.cumWeights
-	lo, hi := 0, len(cumWeights)
+	crit := internal.InequalityGT
 	if isInclusive {
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
-			if cumWeights[mid] >= naturalRank {
-				hi = mid
-			} else {
-				lo = mid + 1
-			}
-		}
-	} else {
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
-			if cumWeights[mid] > naturalRank {
-				hi = mid
-			} else {
-				lo = mid + 1
-			}
-		}
+		crit = internal.InequalityGE
 	}
-	if lo == len(cumWeights) {
-		return s.quantiles[len(cumWeights)-1], nil
+	length := len(s.cumWeights)
+	index, err := internal.FindWithInequality(
+		s.cumWeights, 0, length-1, naturalRank, crit, func(a, b int64) bool { return a < b },
+	)
+	if err != nil {
+		return 0, err
 	}
-	return s.quantiles[lo], nil
+	if index == -1 {
+		return s.quantiles[length-1], nil
+	}
+	return s.quantiles[index], nil
 }
 
 // MinItem returns the minimum item in the sketch.
@@ -245,48 +198,13 @@ func (s *NumericSortedView[T]) CDF(splitPoints []T, isInclusive bool) ([]float64
 
 	length := len(splitPoints) + 1
 	buckets := make([]float64, length)
-	if len(splitPoints) == 0 {
-		buckets[0] = 1.0
-		return buckets, nil
-	}
-	if s.IsEmpty() {
-		return nil, ErrEmpty
-	}
-	qs := s.quantiles
-	cumWeights := s.cumWeights
-	totalN := float64(s.n)
-	// ValidateSplitPoints guarantees strictly increasing split points, so the
-	// matching quantile index is monotone. Sweep for large batches and binary
-	// search otherwise.
-	if batchSweepBeneficial(len(splitPoints), len(qs)) {
-		index := -1
-		if isInclusive {
-			for i, splitPoint := range splitPoints {
-				for index+1 < len(qs) && qs[index+1] <= splitPoint {
-					index++
-				}
-				if index >= 0 {
-					buckets[i] = float64(cumWeights[index]) / totalN
-				}
-			}
-		} else {
-			for i, splitPoint := range splitPoints {
-				for index+1 < len(qs) && qs[index+1] < splitPoint {
-					index++
-				}
-				if index >= 0 {
-					buckets[i] = float64(cumWeights[index]) / totalN
-				}
-			}
+	for i := 0; i < length-1; i++ {
+		rank, err := s.Rank(splitPoints[i], isInclusive)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		for i, splitPoint := range splitPoints {
-			rank, err := s.Rank(splitPoint, isInclusive)
-			if err != nil {
-				return nil, err
-			}
-			buckets[i] = rank
-		}
+
+		buckets[i] = rank
 	}
 	buckets[length-1] = 1.0
 	return buckets, nil

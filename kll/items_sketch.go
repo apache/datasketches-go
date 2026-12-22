@@ -273,7 +273,11 @@ func (s *ItemsSketch[C]) GetRanks(item []C, inclusive bool) ([]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.sortedView.getRanks(item, inclusive)
+	ranks := make([]float64, len(item))
+	if err := s.sortedView.getRanks(item, inclusive, ranks); err != nil {
+		return nil, err
+	}
+	return ranks, nil
 }
 
 // GetQuantile return the approximate quantile of the given normalized rank and the given search criterion.

@@ -26,20 +26,13 @@ import (
 	"fmt"
 	"iter"
 	"math"
-	"math/bits"
+	"slices"
 	"strings"
 
 	quantilecommon "github.com/apache/datasketches-go/common/quantiles"
 	"github.com/apache/datasketches-go/internal"
 	quantilesutils "github.com/apache/datasketches-go/internal/quantiles"
 )
-
-func batchSweepBeneficial(numQueries, numRetained int) bool {
-	if numQueries < 2 || numRetained < 2 {
-		return false
-	}
-	return numQueries*bits.Len(uint(numRetained)) >= numQueries+numRetained
-}
 
 const (
 	minK                 = 4
@@ -357,54 +350,27 @@ func (s *Sketch) Quantiles(ranks []float64, opts ...SearchCriteriaOptionFunc) ([
 	}
 
 	length := len(ranks)
-	out := make([]float32, length)
-	if length == 0 {
-		return out, nil
-	}
-	sorted := true
-	prevRank := 0.0
-	for i, rank := range ranks {
-		if err := quantilesutils.ValidateNormalizedRankBounds(rank); err != nil {
-			return nil, err
-		}
-		if i > 0 && rank < prevRank {
-			sorted = false
-			for _, r := range ranks[i+1:] {
-				if err := quantilesutils.ValidateNormalizedRankBounds(r); err != nil {
-					return nil, err
-				}
+	quantiles := make([]float32, 0, length)
+	if quantilesutils.IsScanCheaper(length, s.sortedView.NumRetained()) && slices.IsSorted(ranks) {
+		// Ordered ranks take one pass over the sorted view.
+		it := s.sortedView.Iterator()
+		var quantile float32
+		var weight int64
+		for _, rank := range ranks {
+			if err := quantilesutils.ValidateNormalizedRankBounds(rank); err != nil {
+				return nil, err
 			}
-			break
-		}
-		prevRank = rank
-	}
-	if sorted && batchSweepBeneficial(length, s.sortedView.NumRetained()) {
-		qs := s.sortedView.Quantiles()
-		cumWeights := s.sortedView.CumulativeWeights()
-		totalN := uint64(s.sortedView.N())
-		last := len(cumWeights) - 1
-		index := 0
-		isInclusive := options.isInclusive
-		for i, rank := range ranks {
-			naturalRank := quantilesutils.ComputeNaturalRank(rank, totalN, isInclusive)
-			if index <= last {
-				if isInclusive {
-					for index <= last && cumWeights[index] < naturalRank {
-						index++
-					}
-				} else {
-					for index <= last && cumWeights[index] <= naturalRank {
-						index++
-					}
-				}
+			naturalRank := quantilesutils.ComputeNaturalRank(rank, uint64(s.sortedView.N()), options.isInclusive)
+			if !options.isInclusive {
+				naturalRank++ // the first weight above the rank, not at it
 			}
-			if index <= last {
-				out[i] = qs[index]
-			} else {
-				out[i] = qs[last]
+			for weight < max(naturalRank, 1) && it.Next() {
+				quantile, _ = it.Quantile()
+				weight, _ = it.NaturalRank()
 			}
+			quantiles = append(quantiles, quantile)
 		}
-		return out, nil
+		return quantiles, nil
 	}
 	for i := 0; i < length; i++ {
 		quantile, err := s.sortedView.Quantile(ranks[i], options.isInclusive)
@@ -412,9 +378,9 @@ func (s *Sketch) Quantiles(ranks []float64, opts ...SearchCriteriaOptionFunc) ([
 			return nil, err
 		}
 
-		out[i] = quantile
+		quantiles = append(quantiles, quantile)
 	}
-	return out, nil
+	return quantiles, nil
 }
 
 type confidenceOptions struct {
@@ -543,67 +509,45 @@ func (s *Sketch) Ranks(quantiles []float32, opts ...SearchCriteriaOptionFunc) ([
 		return nil, ErrEmpty
 	}
 
-	length := len(quantiles)
-	if length == 0 {
-		return make([]float64, 0), nil
-	}
-	for _, quantile := range quantiles {
-		if math.IsNaN(float64(quantile)) {
-			return nil, errors.New("quantile must not be NaN")
-		}
-	}
 	if err := s.refreshSortedView(); err != nil {
 		return nil, err
 	}
 
-	options := &searchCriteria{
-		isInclusive: true,
-	}
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	ranks := make([]float64, length)
-	sorted := true
-	for i := 1; i < length; i++ {
-		if quantiles[i] < quantiles[i-1] {
-			sorted = false
-			break
+	length := len(quantiles)
+	ranks := make([]float64, 0, length)
+	hasNaN := slices.ContainsFunc(quantiles, func(v float32) bool { return math.IsNaN(float64(v)) })
+	if quantilesutils.IsScanCheaper(length, s.sortedView.NumRetained()) && slices.IsSorted(quantiles) && !hasNaN {
+		options := &searchCriteria{
+			isInclusive: true,
 		}
-	}
-	if sorted && batchSweepBeneficial(length, s.sortedView.NumRetained()) {
-		qs := s.sortedView.Quantiles()
-		cumWeights := s.sortedView.CumulativeWeights()
-		totalN := float64(s.sortedView.N())
-		index := -1
-		if options.isInclusive {
-			for i, quantile := range quantiles {
-				for index+1 < len(qs) && qs[index+1] <= quantile {
-					index++
+		for _, opt := range opts {
+			opt(options)
+		}
+
+		// Ordered quantiles take one pass over the sorted view.
+		it := s.sortedView.Iterator()
+		hasNext := it.Next()
+		var weight int64
+		for _, quantile := range quantiles {
+			for hasNext {
+				retained, _ := it.Quantile()
+				if retained > quantile || !options.isInclusive && retained == quantile {
+					break
 				}
-				if index >= 0 {
-					ranks[i] = float64(cumWeights[index]) / totalN
-				}
+				weight, _ = it.NaturalRank()
+				hasNext = it.Next()
 			}
-		} else {
-			for i, quantile := range quantiles {
-				for index+1 < len(qs) && qs[index+1] < quantile {
-					index++
-				}
-				if index >= 0 {
-					ranks[i] = float64(cumWeights[index]) / totalN
-				}
-			}
+			ranks = append(ranks, float64(weight)/float64(s.sortedView.N()))
 		}
 		return ranks, nil
 	}
 	for i := 0; i < length; i++ {
-		rank, err := s.sortedView.Rank(quantiles[i], options.isInclusive)
+		rank, err := s.Rank(quantiles[i], opts...)
 		if err != nil {
 			return nil, err
 		}
 
-		ranks[i] = rank
+		ranks = append(ranks, rank)
 	}
 	return ranks, nil
 }

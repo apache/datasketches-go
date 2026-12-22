@@ -22,6 +22,7 @@ import (
 	"math/rand"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/apache/datasketches-go/common"
@@ -269,5 +270,31 @@ func TestLaneKLLFloatNaNQueries(t *testing.T) {
 		}
 		_, err = sk.GetCDF([]float64{math.NaN()}, inclusive)
 		assert.ErrorContains(t, err, "not nil or NaN")
+	}
+}
+
+// The comparator may treat different values as equal, so batches must not use
+// the == operator.
+func TestLaneKLLCustomComparator(t *testing.T) {
+	less := func(a, b string) bool { return strings.ToLower(a) < strings.ToLower(b) }
+	sk, err := NewKllItemsSketchWithDefault[string](less, common.ItemSketchStringSerDe{})
+	require.NoError(t, err)
+	retained := []string{"a", "B", "b", "C", "c", "D"}
+	for _, item := range retained {
+		sk.Update(item)
+	}
+	queries := []string{"A", "a", "b", "B", "c", "C", "d", "D", "e", "E"}
+	for _, inclusive := range []bool{false, true} {
+		want := make([]float64, len(queries))
+		for i, q := range queries {
+			for _, item := range retained {
+				if less(item, q) || inclusive && !less(q, item) {
+					want[i] += 1.0 / 6
+				}
+			}
+		}
+		got, err := sk.GetRanks(queries, inclusive)
+		require.NoError(t, err)
+		assert.InDeltaSlice(t, want, got, 1e-9)
 	}
 }

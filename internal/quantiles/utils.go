@@ -20,6 +20,7 @@ package quantiles
 import (
 	"errors"
 	"math"
+	"math/bits"
 )
 
 const tailRoundingFactor = 1e7
@@ -63,4 +64,10 @@ func ComputeNaturalRank(normalizedRank float64, totalN uint64, inclusive bool) i
 		return int64(math.Ceil(naturalRank))
 	}
 	return int64(math.Floor(naturalRank))
+}
+
+// IsScanCheaper reports whether answering ordered queries in one pass over the
+// retained items takes fewer comparisons than a binary search for each query.
+func IsScanCheaper(numQueries, numRetained int) bool {
+	return numQueries+numRetained < numQueries*bits.Len(uint(numRetained))
 }

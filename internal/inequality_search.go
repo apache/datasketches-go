@@ -74,15 +74,15 @@ func resolve[C comparable](arr []C, lo int, hi int, v C, crit Inequality, compar
 	switch crit {
 	case InequalityLT:
 		if lo == hi {
-			if !compareFn(v, arr[hi]) && v != arr[hi] {
+			if compareFn(arr[hi], v) {
 				result = lo
 			} else {
 				result = -1
 			}
 		} else {
-			if !compareFn(v, arr[hi]) && v != arr[hi] {
+			if compareFn(arr[hi], v) {
 				result = hi
-			} else if !compareFn(v, arr[lo]) && v != arr[lo] {
+			} else if compareFn(arr[lo], v) {
 				result = lo
 			} else {
 				result = -1
@@ -107,15 +107,15 @@ func resolve[C comparable](arr []C, lo int, hi int, v C, crit Inequality, compar
 
 	case InequalityGE:
 		if lo == hi {
-			if compareFn(v, arr[lo]) || v == arr[lo] {
+			if !compareFn(arr[lo], v) {
 				result = lo
 			} else {
 				result = -1
 			}
 		} else {
-			if compareFn(v, arr[lo]) || v == arr[lo] {
+			if !compareFn(arr[lo], v) {
 				result = lo
-			} else if compareFn(v, arr[hi]) || v == arr[hi] {
+			} else if !compareFn(arr[hi], v) {
 				result = hi
 			} else {
 				result = -1
@@ -148,7 +148,7 @@ func compare[C comparable](arr []C, a int, b int, v C, crit Inequality, compareF
 	result := 0
 	switch crit {
 	case InequalityLT, InequalityGE:
-		if compareFn(v, arr[a]) || arr[a] == v {
+		if !compareFn(arr[a], v) {
 			result = -1
 		} else if compareFn(arr[b], v) {
 			result = 1
@@ -158,7 +158,7 @@ func compare[C comparable](arr []C, a int, b int, v C, crit Inequality, compareF
 	case InequalityLE, InequalityGT:
 		if compareFn(v, arr[a]) {
 			result = -1
-		} else if compareFn(arr[b], v) || arr[b] == v {
+		} else if !compareFn(v, arr[b]) {
 			result = 1
 		} else {
 			result = 0

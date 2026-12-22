@@ -17,6 +17,11 @@
 
 package common
 
+// CompareFn reports whether the first item sorts strictly before the second,
+// like the < operator.
+//
+// It must be a strict weak ordering. In particular, it must return false for
+// equal items, so <= is not valid.
 type CompareFn[C comparable] func(C, C) bool
 
 type ItemSketchHasher[C comparable] interface {

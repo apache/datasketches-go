@@ -321,3 +321,41 @@ func assertInequalityResult[C comparable](t *testing.T, arr []C, low, high int, 
 		assert.True(t, less(v, arr[res]), "GT: arr[%d] should be > v(%v), got %v", res, v, arr[res])
 	}
 }
+
+func TestFindWithInequalityItemsTiedUnderComparator(t *testing.T) {
+	type item struct{ key, id int }
+	less := func(a, b item) bool { return a.key < b.key }
+
+	for size := 1; size <= 9; size++ {
+		for lo := 0; lo < size; lo++ {
+			for hi := lo + 1; hi <= size; hi++ {
+				arr := make([]item, size)
+				for i := range arr {
+					arr[i] = item{key: 1, id: i}
+					if i < lo {
+						arr[i].key = 0
+					} else if i >= hi {
+						arr[i].key = 2
+					}
+				}
+				last := hi
+				if hi == size {
+					last = -1
+				}
+				want := map[Inequality]int{
+					InequalityLT: lo - 1,
+					InequalityLE: hi - 1,
+					InequalityGE: lo,
+					InequalityGT: last,
+				}
+				for id := -1; id < size; id++ {
+					for crit, index := range want {
+						got, err := FindWithInequality(arr, 0, size-1, item{key: 1, id: id}, crit, less)
+						require.NoError(t, err)
+						assert.Equal(t, index, got, "arr=%v id=%d crit=%v", arr, id, crit)
+					}
+				}
+			}
+		}
+	}
+}

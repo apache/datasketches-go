@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"reflect"
 	"strconv"
 
 	"github.com/apache/datasketches-go/common"
@@ -79,17 +80,25 @@ func checkLevels(levels []uint32) error {
 }
 
 func checkItems[C comparable](items []C, compareFn common.CompareFn[C]) error {
-	if len(items) == 1 && internal.IsNil(items[0]) {
-		return errors.New("items must be unique, monotonically increasing and not nil")
+	if len(items) == 1 && (internal.IsNil(items[0]) || isNaN(items[0])) {
+		return errors.New("items must be unique, monotonically increasing and not nil or NaN")
 	}
 
 	for i := 0; i < len(items)-1; i++ {
 		if !internal.IsNil(items[i]) && !internal.IsNil(items[i+1]) && compareFn(items[i], items[i+1]) {
 			continue
 		}
-		return errors.New("items must be unique, monotonically increasing and not nil")
+		return errors.New("items must be unique, monotonically increasing and not nil or NaN")
 	}
 	return nil
+}
+
+func isNaN[C comparable](item C) bool {
+	if item == item {
+		return false
+	}
+	kind := reflect.ValueOf(item).Kind()
+	return kind == reflect.Float32 || kind == reflect.Float64
 }
 
 func numDigits(n int) int {

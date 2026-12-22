@@ -454,12 +454,15 @@ func (s *ItemsSketch[C]) GetSortedView() (*ItemsSketchSortedView[C], error) {
 	return s.sortedView, nil
 }
 
-// Update this sketch with the given item.
+// Update this sketch with the given item. Nil and floating-point NaN items are ignored.
 //
 // If the sketch contains string values and the caller cares about
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that the input string is encoded as valid UTF-8.
 func (s *ItemsSketch[C]) Update(item C) {
+	if isNaN(item) {
+		return
+	}
 	s.updateItem(item, s.compareFn)
 	s.sortedView = nil
 }

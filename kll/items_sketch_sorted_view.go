@@ -93,6 +93,9 @@ func (s *ItemsSketchSortedView[C]) GetRank(item C, inclusive bool) (float64, err
 	if s.totalN == 0 {
 		return 0, errors.New("empty sketch")
 	}
+	if isNaN(item) {
+		return 0, errors.New("item must not be NaN")
+	}
 	length := len(s.quantiles)
 	crit := internal.InequalityLT
 	if inclusive {

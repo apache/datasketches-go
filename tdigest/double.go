@@ -292,8 +292,30 @@ func (d *Double) All() iter.Seq[Centroid[float64]] {
 	}
 }
 
+type weightCursor struct {
+	idx    int
+	weight float64
+}
+
+func (c *weightCursor) advance(centroids []doublePrecisionCentroid, idx int) float64 {
+	start, weight := c.idx, c.weight
+	if idx < start {
+		start, weight = 0, 0
+	}
+	for i := start; i < idx; i++ {
+		weight += float64(centroids[i].weight)
+	}
+	c.idx, c.weight = idx, weight
+	return weight
+}
+
 // Rank computes the approximate normalized rank of the given value
 func (d *Double) Rank(value float64) (float64, error) {
+	var cursor weightCursor
+	return d.rank(value, &cursor)
+}
+
+func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	if d.IsEmpty() {
 		return 0, ErrEmpty
 	}
@@ -358,10 +380,7 @@ func (d *Double) Rank(value float64) (float64, error) {
 		upperIdx--
 	}
 
-	var weightBelow float64
-	for i := 0; i < lowerIdx; i++ {
-		weightBelow += float64(d.centroids[i].weight)
-	}
+	weightBelow := cursor.advance(d.centroids, lowerIdx)
 	weightBelow += float64(d.centroids[lowerIdx].weight) / 2.0
 
 	var weightDelta float64
@@ -472,8 +491,9 @@ func (d *Double) CDF(splitPoints []float64) ([]float64, error) {
 		return nil, err
 	}
 	ranks := make([]float64, 0, len(splitPoints)+1)
+	var cursor weightCursor
 	for _, sp := range splitPoints {
-		rank, err := d.Rank(sp)
+		rank, err := d.rank(sp, &cursor)
 		if err != nil {
 			return nil, err
 		}

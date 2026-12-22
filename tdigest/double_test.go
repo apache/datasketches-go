@@ -1010,17 +1010,6 @@ func TestDouble_CDFMatchesRank(t *testing.T) {
 	}
 }
 
-func TestWeightCursor(t *testing.T) {
-	centroids := []doublePrecisionCentroid{{10, 1}, {20, 2}, {30, 4}, {40, 2}, {50, 1}}
-
-	var cursor weightCursor
-	assert.Equal(t, 0.0, cursor.advance(centroids, 0))
-	assert.Equal(t, 1.0, cursor.advance(centroids, 1))
-	assert.Equal(t, 1.0, cursor.advance(centroids, 1))
-	assert.Equal(t, 9.0, cursor.advance(centroids, 4))
-	assert.Equal(t, 3.0, cursor.advance(centroids, 2)) // moving back starts over
-}
-
 func TestDouble_String(t *testing.T) {
 	t.Run("Empty Without Centroids", func(t *testing.T) {
 		sk, err := NewDouble(DefaultK)

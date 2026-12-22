@@ -521,9 +521,6 @@ func (s *Sketch) Rank(quantile float32, opts ...SearchCriteriaOptionFunc) (float
 	if math.IsNaN(float64(quantile)) {
 		return 0, errors.New("quantile must not be NaN")
 	}
-	if math.IsInf(float64(quantile), 0) || math.IsInf(float64(quantile), -1) {
-		return 0, errors.New("quantile must be finite")
-	}
 
 	if err := s.refreshSortedView(); err != nil {
 		return 0, err
@@ -553,9 +550,6 @@ func (s *Sketch) Ranks(quantiles []float32, opts ...SearchCriteriaOptionFunc) ([
 	for _, quantile := range quantiles {
 		if math.IsNaN(float64(quantile)) {
 			return nil, errors.New("quantile must not be NaN")
-		}
-		if math.IsInf(float64(quantile), 0) || math.IsInf(float64(quantile), -1) {
-			return nil, errors.New("quantile must be finite")
 		}
 	}
 	if err := s.refreshSortedView(); err != nil {

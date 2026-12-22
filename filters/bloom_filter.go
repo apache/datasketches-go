@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/cespare/xxhash/v2"
 )
@@ -200,6 +201,7 @@ func (bf *bloomFilterImpl) getHashIndex(h0, h1 uint64, i uint16) uint64 {
 }
 
 // internalUpdate updates the filter with pre-computed hash values.
+// It keeps numBitsSet exact, so the cached count never becomes dirty.
 func (bf *bloomFilterImpl) internalUpdate(h0, h1 uint64) {
 	for i := uint16(1); i <= bf.numHashes; i++ {
 		idx := bf.getHashIndex(h0, h1, i)
@@ -208,7 +210,6 @@ func (bf *bloomFilterImpl) internalUpdate(h0, h1 uint64) {
 			bf.numBitsSet++
 		}
 	}
-	bf.isDirty = true
 }
 
 // internalQuery queries the filter with pre-computed hash values.
@@ -239,7 +240,6 @@ func (bf *bloomFilterImpl) internalQueryAndUpdate(h0, h1 uint64) bool {
 		}
 	}
 	bf.numBitsSet += newBitsSet
-	bf.isDirty = true
 	return valueExists
 }
 
@@ -263,7 +263,7 @@ func (bf *bloomFilterImpl) UpdateString(datum string) error {
 	if datum == "" {
 		return nil // Empty string - do nothing, matching Java behavior
 	}
-	return bf.UpdateSlice([]byte(datum))
+	return bf.UpdateSlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // UpdateSlice adds a byte slice to the filter.
@@ -293,10 +293,8 @@ func (bf *bloomFilterImpl) UpdateFloat64(datum float64) error {
 		bits = math.Float64bits(datum)
 	}
 
-	// Java hashes as a single-element long array (8 bytes), not using optimized single-long hash
-	buf := make([]byte, 8)
-	binary.LittleEndian.PutUint64(buf, bits)
-	h0, h1 := bf.computeHashes(buf)
+	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
+	h0, h1 := bf.computeHashesForLong(bits)
 	bf.internalUpdate(h0, h1)
 	return nil
 }
@@ -319,7 +317,7 @@ func (bf *bloomFilterImpl) QueryString(datum string) bool {
 	if datum == "" {
 		return false // Empty string - do nothing, matching Java behavior
 	}
-	return bf.QuerySlice([]byte(datum))
+	return bf.QuerySlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // QuerySlice tests if a byte slice might be in the filter.
@@ -347,10 +345,8 @@ func (bf *bloomFilterImpl) QueryFloat64(datum float64) bool {
 		bits = math.Float64bits(datum)
 	}
 
-	// Java hashes as a single-element long array (8 bytes), not using optimized single-long hash
-	buf := make([]byte, 8)
-	binary.LittleEndian.PutUint64(buf, bits)
-	h0, h1 := bf.computeHashes(buf)
+	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
+	h0, h1 := bf.computeHashesForLong(bits)
 	return bf.internalQuery(h0, h1)
 }
 
@@ -373,7 +369,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateString(datum string) bool {
 	if datum == "" {
 		return false // Empty string - do nothing, matching Java behavior
 	}
-	return bf.QueryAndUpdateSlice([]byte(datum))
+	return bf.QueryAndUpdateSlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
 // QueryAndUpdateSlice atomically queries and updates for a byte slice.
@@ -401,10 +397,8 @@ func (bf *bloomFilterImpl) QueryAndUpdateFloat64(datum float64) bool {
 		bits = math.Float64bits(datum)
 	}
 
-	// Java hashes as a single-element long array (8 bytes), not using optimized single-long hash
-	buf := make([]byte, 8)
-	binary.LittleEndian.PutUint64(buf, bits)
-	h0, h1 := bf.computeHashes(buf)
+	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
+	h0, h1 := bf.computeHashesForLong(bits)
 	return bf.internalQueryAndUpdate(h0, h1)
 }
 

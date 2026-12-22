@@ -83,26 +83,37 @@ func checkItems[C comparable](items []C, compareFn common.CompareFn[C]) error {
 	if len(items) == 0 {
 		return nil
 	}
+	if len(items) == 1 && isNaN(items[0]) {
+		return errors.New("items must be unique, monotonically increasing and not nil or NaN")
+	}
 	// Only pointer-like comparable types can be nil. Avoid two reflection
 	// calls per adjacent pair for numeric, string, struct and array items.
 	switch reflect.TypeFor[C]().Kind() {
 	case reflect.Pointer, reflect.Interface, reflect.Chan:
 		if internal.IsNil(items[0]) {
-			return errors.New("items must be unique, monotonically increasing and not nil")
+			return errors.New("items must be unique, monotonically increasing and not nil or NaN")
 		}
 		for i := 1; i < len(items); i++ {
 			if internal.IsNil(items[i]) || !compareFn(items[i-1], items[i]) {
-				return errors.New("items must be unique, monotonically increasing and not nil")
+				return errors.New("items must be unique, monotonically increasing and not nil or NaN")
 			}
 		}
 		return nil
 	}
 	for i := 0; i < len(items)-1; i++ {
 		if !compareFn(items[i], items[i+1]) {
-			return errors.New("items must be unique, monotonically increasing and not nil")
+			return errors.New("items must be unique, monotonically increasing and not nil or NaN")
 		}
 	}
 	return nil
+}
+
+func isNaN[C comparable](item C) bool {
+	if item == item {
+		return false
+	}
+	kind := reflect.ValueOf(item).Kind()
+	return kind == reflect.Float32 || kind == reflect.Float64
 }
 
 func numDigits(n int) int {

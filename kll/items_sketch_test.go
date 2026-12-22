@@ -91,6 +91,49 @@ func TestItemsSketch_BadQuantile(t *testing.T) {
 	}
 }
 
+func TestItemsSketch_NaN(t *testing.T) {
+	type celsius float64
+
+	t.Run("float32", func(t *testing.T) { testNaN[float32](t) })
+	t.Run("float64", func(t *testing.T) { testNaN[float64](t) })
+	t.Run("named float", func(t *testing.T) { testNaN[celsius](t) })
+}
+
+func testNaN[C ~float32 | ~float64](t *testing.T) {
+	nan := C(math.NaN())
+	sketch, err := NewKllItemsSketchWithDefault[C](func(a, b C) bool { return a < b }, nil)
+	require.NoError(t, err)
+
+	sketch.Update(nan)
+	assert.True(t, sketch.IsEmpty())
+
+	for _, item := range []C{3, nan, 1, nan, 2, 4} {
+		sketch.Update(item)
+	}
+	assert.Equal(t, uint64(4), sketch.GetN())
+	assert.Equal(t, uint32(4), sketch.GetNumRetained())
+	minItem, err := sketch.GetMinItem()
+	assert.NoError(t, err)
+	assert.Equal(t, C(1), minItem)
+	maxItem, err := sketch.GetMaxItem()
+	assert.NoError(t, err)
+	assert.Equal(t, C(4), maxItem)
+
+	for _, inclusive := range []bool{false, true} {
+		_, err = sketch.GetRank(nan, inclusive)
+		assert.ErrorContains(t, err, "must not be NaN")
+		_, err = sketch.GetRanks([]C{1, nan}, inclusive)
+		assert.ErrorContains(t, err, "must not be NaN")
+
+		for _, splitPoints := range [][]C{{nan}, {1, nan}, {nan, 1}} {
+			_, err = sketch.GetCDF(splitPoints, inclusive)
+			assert.Error(t, err, "%v", splitPoints)
+			_, err = sketch.GetPMF(splitPoints, inclusive)
+			assert.Error(t, err, "%v", splitPoints)
+		}
+	}
+}
+
 func TestItemsSketch_OneValue(t *testing.T) {
 	comparator := common.ItemSketchStringComparator(false)
 	sketch, err := NewKllItemsSketch[string](200, _DEFAULT_M, comparator, common.ItemSketchStringSerDe{})

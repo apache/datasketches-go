@@ -79,12 +79,14 @@ func TestLaneREQBatchMatchesSingles(t *testing.T) {
 						}(),
 						make([]float32, 128),
 						{-100, -1, 0, float32(n), float32(10*n + 20)},
+						{float32(math.Inf(-1)), 0, float32(n), float32(math.Inf(1))},
 					}
 					for _, m := range []int{16, 128, 1024, 2048} {
 						sorted := make([]float32, m)
 						for i := range sorted {
 							sorted[i] = float32(i) * float32(10*n+20) / float32(m)
 						}
+						sorted[0], sorted[m-1] = float32(math.Inf(-1)), float32(math.Inf(1))
 						randItems := append([]float32(nil), sorted...)
 						rng.Shuffle(len(randItems), func(i, j int) { randItems[i], randItems[j] = randItems[j], randItems[i] })
 						inputs = append(inputs, sorted, randItems)
@@ -102,19 +104,10 @@ func TestLaneREQBatchMatchesSingles(t *testing.T) {
 							assert.NotNil(t, got)
 						}
 					}
-					// Ranks error cases.
-					for _, bad := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
-						items := []float32{1, 2, 3}
-						items[1] = bad
-						got, err := sk.Ranks(items, opts...)
-						assert.Nil(t, got)
-						require.Error(t, err)
-						if math.IsNaN(float64(bad)) {
-							assert.Contains(t, err.Error(), "quantile must not be NaN")
-						} else {
-							assert.Contains(t, err.Error(), "quantile must be finite")
-						}
-					}
+					// Ranks error case.
+					nanRanks, err := sk.Ranks([]float32{1, float32(math.NaN()), 3}, opts...)
+					assert.Nil(t, nanRanks)
+					assert.ErrorContains(t, err, "quantile must not be NaN")
 
 					// Quantiles: sorted, reverse, duplicate, random, edges.
 					rankSets := [][]float64{
@@ -187,7 +180,7 @@ func TestLaneREQBatchMatchesSingles(t *testing.T) {
 						}
 					}
 					// Invalid split points and NaN handling.
-					_, err := sk.CDF([]float32{2, 2}, incl)
+					_, err = sk.CDF([]float32{2, 2}, incl)
 					assert.Error(t, err)
 					_, err = sk.CDF([]float32{3, 2}, incl)
 					assert.Error(t, err)

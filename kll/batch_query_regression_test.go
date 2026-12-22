@@ -20,6 +20,7 @@ package kll
 import (
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"testing"
 
@@ -254,27 +255,19 @@ func TestLaneKLLFloatNaNQueries(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		sk.Update(float64(i % 17))
 	}
+	sorted := make([]float64, 200) // enough to use the linear pass
+	for i := range sorted {
+		sorted[i] = float64(i)
+	}
 	for _, inclusive := range []bool{false, true} {
-		want, err := sk.GetRank(math.NaN(), inclusive)
-		require.NoError(t, err)
-		got, err := sk.GetRanks([]float64{math.NaN()}, inclusive)
-		require.NoError(t, err)
-		require.Len(t, got, 1)
-		assert.Equal(t, math.Float64bits(want), math.Float64bits(got[0]))
-		gotMany, err := sk.GetRanks([]float64{0, math.NaN(), 100}, inclusive)
-		require.NoError(t, err)
-		wantMany := laneRankRefFloat(t, sk, []float64{0, math.NaN(), 100}, inclusive)
-		assert.Equal(t, wantMany, gotMany)
+		for _, at := range []int{0, 100, 199} {
+			items := slices.Clone(sorted)
+			items[at] = math.NaN()
+			got, err := sk.GetRanks(items, inclusive)
+			assert.ErrorContains(t, err, "item must not be NaN")
+			assert.Nil(t, got)
+		}
+		_, err = sk.GetCDF([]float64{math.NaN()}, inclusive)
+		assert.ErrorContains(t, err, "not nil or NaN")
 	}
-}
-
-func laneRankRefFloat(t *testing.T, sk *ItemsSketch[float64], items []float64, inclusive bool) []float64 {
-	t.Helper()
-	out := make([]float64, len(items))
-	for i, item := range items {
-		var err error
-		out[i], err = sk.GetRank(item, inclusive)
-		require.NoError(t, err)
-	}
-	return out
 }

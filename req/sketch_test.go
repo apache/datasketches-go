@@ -329,11 +329,32 @@ func TestSketchRank(t *testing.T) {
 		err = sk.Update(1)
 		assert.NoError(t, err)
 
-		_, err = sk.Rank(float32(math.Inf(0)))
-		assert.ErrorContains(t, err, "quantile must be finite")
+		infinities := []float32{float32(math.Inf(-1)), float32(math.Inf(1))}
+		ranks, err := sk.Ranks(infinities)
+		assert.NoError(t, err)
+		assert.Equal(t, []float64{0, 1}, ranks)
 
-		_, err = sk.Rank(float32(math.Inf(-1)))
-		assert.ErrorContains(t, err, "quantile must be finite")
+		ranks, err = sk.Ranks(infinities, WithExclusiveSearch())
+		assert.NoError(t, err)
+		assert.Equal(t, []float64{0, 1}, ranks)
+	})
+
+	t.Run("Retained infinities", func(t *testing.T) {
+		sk, err := NewSketch()
+		assert.NoError(t, err)
+
+		infinities := []float32{float32(math.Inf(-1)), float32(math.Inf(1))}
+		for _, v := range []float32{infinities[0], 1, 2, infinities[1]} {
+			assert.NoError(t, sk.Update(v))
+		}
+
+		ranks, err := sk.Ranks(infinities, WithExclusiveSearch())
+		assert.NoError(t, err)
+		assert.Equal(t, []float64{0, 0.75}, ranks)
+
+		ranks, err = sk.Ranks(infinities)
+		assert.NoError(t, err)
+		assert.Equal(t, []float64{0.25, 1}, ranks)
 	})
 
 	t.Run("Duplicated values", func(t *testing.T) {

@@ -24,7 +24,6 @@ import (
 	"sort"
 
 	"github.com/apache/datasketches-go/common"
-	"github.com/apache/datasketches-go/internal"
 	"github.com/apache/datasketches-go/internal/quantiles"
 )
 
@@ -44,7 +43,6 @@ type ItemsSketchSortedView[C comparable] struct {
 	maxItem    C
 	minItem    C
 	compareFn  common.CompareFn[C]
-	isFloat    bool
 }
 
 func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketchSortedView[C], error) {
@@ -90,12 +88,6 @@ func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketc
 		cumWeights[last]--
 	}
 
-	var zero C
-	isFloat := false
-	switch any(zero).(type) {
-	case float32, float64:
-		isFloat = true
-	}
 	return &ItemsSketchSortedView[C]{
 		quantiles:  quantiles,
 		cumWeights: cumWeights,
@@ -103,24 +95,15 @@ func newItemsSketchSortedView[C comparable](sketch *ItemsSketch[C]) (*ItemsSketc
 		maxItem:    maxItem,
 		minItem:    minItem,
 		compareFn:  sketch.compareFn,
-		isFloat:    isFloat,
 	}, nil
-}
-
-func isNaNItem[C comparable](item C) bool {
-	switch v := any(item).(type) {
-	case float32:
-		return v != v
-	case float64:
-		return v != v
-	default:
-		return false
-	}
 }
 
 func (s *ItemsSketchSortedView[C]) GetRank(item C, inclusive bool) (float64, error) {
 	if s.totalN == 0 {
 		return 0, errors.New("empty sketch")
+	}
+	if isNaN(item) {
+		return 0, errors.New("item must not be NaN")
 	}
 	index := s.rankIndex(item, inclusive)
 	if index < 0 {
@@ -132,16 +115,6 @@ func (s *ItemsSketchSortedView[C]) GetRank(item C, inclusive bool) (float64, err
 // rankIndex returns the last quantile index satisfying the search criterion,
 // or -1 if no quantile satisfies it.
 func (s *ItemsSketchSortedView[C]) rankIndex(item C, inclusive bool) int {
-	if s.isFloat && isNaNItem(item) {
-		// Preserve the legacy search result for NaN queries, which are not
-		// ordered by the comparison predicate.
-		crit := internal.InequalityLT
-		if inclusive {
-			crit = internal.InequalityLE
-		}
-		index, _ := internal.FindWithInequality(s.quantiles, 0, len(s.quantiles)-1, item, crit, s.compareFn)
-		return index
-	}
 	qs := s.quantiles
 	less := s.compareFn
 	lo, hi := 0, len(qs)
@@ -168,10 +141,15 @@ func (s *ItemsSketchSortedView[C]) rankIndex(item C, inclusive bool) int {
 	return lo - 1
 }
 
-func (s *ItemsSketchSortedView[C]) getRanks(items []C, inclusive bool) []float64 {
+func (s *ItemsSketchSortedView[C]) getRanks(items []C, inclusive bool) ([]float64, error) {
 	ranks := make([]float64, len(items))
 	if len(items) == 0 {
-		return ranks
+		return ranks, nil
+	}
+	for _, item := range items {
+		if isNaN(item) {
+			return nil, errors.New("item must not be NaN")
+		}
 	}
 	less := s.compareFn
 	// Both rank boundaries and binary search rely on a monotone predicate.
@@ -193,7 +171,7 @@ func (s *ItemsSketchSortedView[C]) getRanks(items []C, inclusive bool) []float64
 				ranks[i] = float64(cumWeights[index]) / totalN
 			}
 		}
-		return ranks
+		return ranks, nil
 	}
 	index := -1
 	if inclusive {
@@ -219,7 +197,7 @@ func (s *ItemsSketchSortedView[C]) getRanks(items []C, inclusive bool) []float64
 			}
 		}
 	}
-	return ranks
+	return ranks, nil
 }
 
 func (s *ItemsSketchSortedView[C]) GetQuantile(rank float64, inclusive bool) (C, error) {

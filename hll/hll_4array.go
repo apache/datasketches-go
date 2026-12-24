@@ -113,7 +113,7 @@ func deserializeHll4(byteArray []byte) (hllArray, error) {
 	compact := extractCompactFlag(byteArray)
 
 	if auxCount > 0 {
-		auxHashMap, err := deserializeAuxHashMap(byteArray, auxStart, lgConfigK, auxCount, compact)
+		auxHashMap, err := deserializeAuxHashMap(byteArray, auxStart, lgConfigK, hll4.getCurMin(), auxCount, compact)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +203,7 @@ func convertToHll4(srcAbsHllArr hllArray) (hllSketchStateI, error) {
 
 // couponUpdate updates the Hll4Array with the given coupon and returns the updated Hll4Array.
 func (h *hll4ArrayImpl) couponUpdate(coupon int) (hllSketchStateI, error) {
-	newValue := coupon >> keyBits26
+	newValue := getPairValue(coupon)
 	slotNo := coupon & h.slotNoMask
 	err := internalHll4Update(h, slotNo, newValue)
 	return h, err

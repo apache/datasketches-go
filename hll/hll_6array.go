@@ -94,7 +94,7 @@ func deserializeHll6(byteArray []byte) (hllArray, error) {
 }
 
 func (h *hll6ArrayImpl) couponUpdate(coupon int) (hllSketchStateI, error) {
-	newValue := coupon >> keyBits26
+	newValue := getPairValue(coupon)
 	slotNo := coupon & h.slotNoMask
 	err := h.updateSlotWithKxQ(slotNo, newValue)
 	return h, err

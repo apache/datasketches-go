@@ -274,8 +274,9 @@ func TestEmptyCouponMisc(t *testing.T) {
 	assert.NoError(t, err)
 	assert.InDelta(t, est, 20.0, 0.001)
 	assert.Equal(t, u.GetTgtHllType(), TgtHllTypeHll8)
-	bytes := u.GetUpdatableSerializationBytes()
-	assert.True(t, bytes <= getMaxUpdatableSerializationBytes(lgK, TgtHllTypeHll8))
+	maxBytes, err := GetMaxUpdatableSerializationBytes(lgK, TgtHllTypeHll8)
+	assert.NoError(t, err)
+	assert.LessOrEqual(t, u.GetUpdatableSerializationBytes(), maxBytes)
 }
 
 func TestUnionWithWrap(t *testing.T) {

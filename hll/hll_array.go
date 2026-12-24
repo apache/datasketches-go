@@ -122,6 +122,14 @@ func (a *hllArrayImpl) GetLowerBound(numStdDev int) (float64, error) {
 	return hllLowerBound(a, numStdDev)
 }
 
+func (a *hllArrayImpl) GetCompactSerializationBytes() int {
+	auxBytes := 0
+	if a.auxHashMap != nil {
+		auxBytes = a.auxHashMap.getCompactSizeBytes()
+	}
+	return hllByteArrStart + a.getHllByteArrBytes() + auxBytes
+}
+
 func (a *hllArrayImpl) GetUpdatableSerializationBytes() int {
 	return hllByteArrStart + a.getHllByteArrBytes()
 }

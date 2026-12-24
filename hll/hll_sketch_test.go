@@ -59,6 +59,81 @@ func checkUpdateType(t *testing.T, tgtHllType TgtHllType) {
 	assert.NoError(t, hll.UpdateUInt64(1))
 }
 
+func TestSerializationBytes(t *testing.T) {
+	type sized interface {
+		GetCompactSerializationBytes() int
+		GetUpdatableSerializationBytes() int
+		ToCompactSlice() ([]byte, error)
+		ToUpdatableSlice() ([]byte, error)
+	}
+	check := func(t *testing.T, sk sized, maxBytes int) {
+		compact, err := sk.ToCompactSlice()
+		assert.NoError(t, err)
+		assert.Equal(t, len(compact), sk.GetCompactSerializationBytes())
+
+		updatable, err := sk.ToUpdatableSlice()
+		assert.NoError(t, err)
+		assert.Equal(t, len(updatable), sk.GetUpdatableSerializationBytes())
+		assert.LessOrEqual(t, len(updatable), maxBytes)
+	}
+
+	// lgK 4 has no SET mode. At lgK 12, 100000 items leave an aux entry in the HLL_4 sketch.
+	for _, lgK := range []int{4, 12} {
+		maxUnionBytes, err := GetMaxUpdatableSerializationBytes(lgK, TgtHllTypeHll8)
+		assert.NoError(t, err)
+		for _, tgtHllType := range []TgtHllType{TgtHllTypeHll4, TgtHllTypeHll6, TgtHllTypeHll8} {
+			maxBytes, err := GetMaxUpdatableSerializationBytes(lgK, tgtHllType)
+			assert.NoError(t, err)
+			for _, n := range []int{0, 1, 7, 8, 100, 1000, 100000} {
+				t.Run(fmt.Sprintf("lgK%d HLL%d n%d", lgK, 4+2*int(tgtHllType), n), func(t *testing.T) {
+					sk, err := NewHllSketch(lgK, tgtHllType)
+					assert.NoError(t, err)
+					for i := 0; i < n; i++ {
+						assert.NoError(t, sk.UpdateInt64(int64(i)))
+					}
+					check(t, sk, maxBytes)
+
+					u, err := NewUnion(lgK)
+					assert.NoError(t, err)
+					assert.NoError(t, u.UpdateSketch(sk))
+					check(t, u, maxUnionBytes)
+				})
+			}
+		}
+	}
+}
+
+func TestGetMaxUpdatableSerializationBytes(t *testing.T) {
+	for _, tc := range []struct {
+		lgK        int
+		tgtHllType TgtHllType
+		want       int
+	}{
+		{4, TgtHllTypeHll4, 64},
+		{4, TgtHllTypeHll6, 53},
+		{4, TgtHllTypeHll8, 56},
+		{12, TgtHllTypeHll4, 2216},
+		{12, TgtHllTypeHll6, 3113},
+		{12, TgtHllTypeHll8, 4136},
+		{21, TgtHllTypeHll4, 1081384},
+		{21, TgtHllTypeHll6, 1572905},
+		{21, TgtHllTypeHll8, 2097192},
+	} {
+		got, err := GetMaxUpdatableSerializationBytes(tc.lgK, tc.tgtHllType)
+		assert.NoError(t, err)
+		assert.Equal(t, tc.want, got, "lgK %d, type %d", tc.lgK, tc.tgtHllType)
+	}
+
+	for _, lgK := range []int{-1, 3, 22} {
+		_, err := GetMaxUpdatableSerializationBytes(lgK, TgtHllTypeHll4)
+		assert.Error(t, err, "lgK %d", lgK)
+	}
+	for _, tgtHllType := range []TgtHllType{-1, 3} {
+		_, err := GetMaxUpdatableSerializationBytes(12, tgtHllType)
+		assert.Error(t, err, "type %d", tgtHllType)
+	}
+}
+
 func TestCopies(t *testing.T) {
 	checkCopy(t, 14, TgtHllTypeHll4)
 	checkCopy(t, 8, TgtHllTypeHll6)

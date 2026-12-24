@@ -46,12 +46,17 @@ type Union interface {
 	GetTgtHllType() TgtHllType
 	GetCurMode() curMode
 
+	GetCompactSerializationBytes() int
 	GetUpdatableSerializationBytes() int
 	ToCompactSlice() ([]byte, error)
 	ToUpdatableSlice() ([]byte, error)
 
 	UpdateSketch(sketch HllSketch) error
 	GetResult(tgtHllType TgtHllType) (HllSketch, error)
+
+	// String returns a human-readable summary of the union's internal sketch, in the same form as
+	// HllSketch.
+	String() string
 
 	couponUpdate(coupon int) (hllSketchStateI, error)
 	iterator() pairIterator
@@ -219,8 +224,23 @@ func (u *unionImpl) ToUpdatableSlice() ([]byte, error) {
 	return u.gadget.ToUpdatableSlice()
 }
 
+func (u *unionImpl) GetCompactSerializationBytes() int {
+	return u.gadget.GetCompactSerializationBytes()
+}
+
 func (u *unionImpl) GetUpdatableSerializationBytes() int {
 	return u.gadget.GetUpdatableSerializationBytes()
+}
+
+func (u *unionImpl) String() string {
+	gadget, err := u.gadget.Copy()
+	if err != nil {
+		return err.Error()
+	}
+	if err := checkRebuildCurMinNumKxQ(gadget); err != nil {
+		return err.Error()
+	}
+	return gadget.String()
 }
 
 func (u *unionImpl) Reset() error {

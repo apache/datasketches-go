@@ -47,6 +47,10 @@ func (c *couponHashSetImpl) GetUpperBound(numStdDev int) (float64, error) {
 	return getUpperBound(c, numStdDev)
 }
 
+func (c *couponHashSetImpl) GetCompactSerializationBytes() int {
+	return c.getMemDataStart() + (c.couponCount << 2)
+}
+
 func (c *couponHashSetImpl) GetUpdatableSerializationBytes() int {
 	return c.getMemDataStart() + (4 << c.getLgCouponArrInts())
 }

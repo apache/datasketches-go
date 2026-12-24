@@ -124,7 +124,7 @@ func hllUpperBound(hllArray *hllArrayImpl, numStdDev int) (float64, error) {
 		return 0, err
 	}
 	oooFlag := hllArray.isOutOfOrder()
-	relErr, err := getRelErrAllK(true, oooFlag, lgConfigK, numStdDev)
+	relErr, err := GetRelErr(true, oooFlag, lgConfigK, numStdDev)
 	if err != nil {
 		return 0, err
 	}
@@ -143,16 +143,27 @@ func hllLowerBound(hllArray *hllArrayImpl, numStdDev int) (float64, error) {
 		return 0, err
 	}
 	oooFlag := hllArray.isOutOfOrder()
-	relErr, err := getRelErrAllK(false, oooFlag, lgConfigK, numStdDev)
+	relErr, err := GetRelErr(false, oooFlag, lgConfigK, numStdDev)
 	if err != nil {
 		return 0, err
 	}
 	return math.Max(estimate/(1.0+relErr), numNonZeros), nil
 }
 
-func getRelErrAllK(upperBound bool, oooFlag bool, lgConfigK int, numStdDev int) (float64, error) {
+// GetRelErr returns the approximate asymptotic relative error of a sketch in HLL mode.
+// The result is never negative: apply it as estimate / (1 + relErr) for the lower bound and as
+// estimate / (1 - relErr) for the upper bound.
+//
+//   - upperBound, true for the error of the upper bound, false for the lower bound.
+//   - oooFlag, true if the sketch is the result of a union that cannot use the HIP estimator.
+//   - lgConfigK, the Log2 of K for the sketch. This value must be between 4 and 21 inclusively.
+//   - numStdDev, this must be an integer between 1 and 3, inclusive.
+func GetRelErr(upperBound bool, oooFlag bool, lgConfigK int, numStdDev int) (float64, error) {
 	lgK, err := checkLgK(lgConfigK)
 	if err != nil {
+		return 0, err
+	}
+	if err := checkNumStdDev(numStdDev); err != nil {
 		return 0, err
 	}
 	if lgK > 12 {

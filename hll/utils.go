@@ -94,6 +94,32 @@ const (
 	TgtHllTypeDefault = TgtHllTypeHll4
 )
 
+func (t TgtHllType) String() string {
+	switch t {
+	case TgtHllTypeHll4:
+		return "HLL_4"
+	case TgtHllTypeHll6:
+		return "HLL_6"
+	case TgtHllTypeHll8:
+		return "HLL_8"
+	default:
+		return fmt.Sprintf("UnknownTgtHllType(%d)", int(t))
+	}
+}
+
+func (m curMode) String() string {
+	switch m {
+	case curModeList:
+		return "LIST"
+	case curModeSet:
+		return "SET"
+	case curModeHll:
+		return "HLL"
+	default:
+		return fmt.Sprintf("UnknownCurMode(%d)", int(m))
+	}
+}
+
 var (
 	// lgAuxArrInts is the Log2 table sizes for exceptions based on lgK from 0 to 26.
 	//However, only lgK from 4 to 21 are used.
@@ -191,7 +217,19 @@ func checkPreamble(preamble []byte) (curMode, error) {
 	return curMode, nil
 }
 
-func getMaxUpdatableSerializationBytes(lgConfigK int, tgtHllType TgtHllType) int {
+// GetMaxUpdatableSerializationBytes returns the maximum size in bytes that a sketch with the given
+// configuration can grow to when serialized using ToUpdatableSlice. For a Union, use its lgMaxK
+// and TgtHllTypeHll8.
+//
+// A TgtHllTypeHll4 sketch can exceed this value in extremely rare cases, when it has more
+// exceptions than its initial auxiliary array can hold.
+//
+//   - lgConfigK, the Log2 of K for the sketch. This value must be between 4 and 21 inclusively.
+//   - tgtHllType, the HLL type of the sketch.
+func GetMaxUpdatableSerializationBytes(lgConfigK int, tgtHllType TgtHllType) (int, error) {
+	if _, err := checkLgK(lgConfigK); err != nil {
+		return 0, err
+	}
 	var arrBytes int
 	switch tgtHllType {
 	case TgtHllTypeHll4:
@@ -200,8 +238,10 @@ func getMaxUpdatableSerializationBytes(lgConfigK int, tgtHllType TgtHllType) int
 	case TgtHllTypeHll6:
 		numSlots := 1 << lgConfigK
 		arrBytes = ((numSlots * 3) >> 2) + 1
-	default:
+	case TgtHllTypeHll8:
 		arrBytes = 1 << lgConfigK
+	default:
+		return 0, fmt.Errorf("invalid TgtHllType: %d", tgtHllType)
 	}
-	return hllByteArrStart + arrBytes
+	return hllByteArrStart + arrBytes, nil
 }

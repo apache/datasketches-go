@@ -27,6 +27,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"strings"
 	"unsafe"
 
 	"github.com/apache/datasketches-go/internal"
@@ -101,6 +102,10 @@ type HllSketch interface {
 	// GetCurMode returns the current mode of the sketch: LIST, SET, HLL.
 	GetCurMode() curMode
 
+	// GetCompactSerializationBytes gets the size in bytes of the current sketch when serialized using
+	// ToCompactSlice.
+	GetCompactSerializationBytes() int
+
 	// GetUpdatableSerializationBytes gets the size in bytes of the current sketch when serialized using
 	// ToUpdatableSlice.
 	GetUpdatableSerializationBytes() int
@@ -114,6 +119,10 @@ type HllSketch interface {
 	ToUpdatableSlice() ([]byte, error)
 
 	GetSerializationVersion() int
+
+	// String returns a human-readable summary of the sketch. LB and UB are the bounds for one
+	// standard deviation.
+	String() string
 
 	couponUpdate(coupon int) (hllSketchStateI, error)
 	iterator() pairIterator
@@ -131,6 +140,7 @@ type hllSketchStateI interface {
 	GetTgtHllType() TgtHllType
 	GetCurMode() curMode
 
+	GetCompactSerializationBytes() int
 	GetUpdatableSerializationBytes() int
 	ToCompactSlice() ([]byte, error)
 	ToUpdatableSlice() ([]byte, error)
@@ -282,6 +292,10 @@ func (h *hllSketchState) GetLowerBound(numStdDev int) (float64, error) {
 	return h.sketch.GetLowerBound(numStdDev)
 }
 
+func (h *hllSketchState) GetCompactSerializationBytes() int {
+	return h.sketch.GetCompactSerializationBytes()
+}
+
 func (h *hllSketchState) GetUpdatableSerializationBytes() int {
 	return h.sketch.GetUpdatableSerializationBytes()
 }
@@ -400,6 +414,35 @@ func (h *hllSketchState) mergeTo(dest HllSketch) error {
 // GetSerializationVersion returns the serialization version used by this sketch.
 func (h *hllSketchState) GetSerializationVersion() int {
 	return serVer
+}
+
+func (h *hllSketchState) String() string {
+	lb, _ := h.GetLowerBound(1)
+	est, _ := h.GetEstimate()
+	ub, _ := h.GetUpperBound(1)
+
+	var sb strings.Builder
+	sb.WriteString("### HLL sketch summary:\n")
+	fmt.Fprintf(&sb, "  Log Config K   : %d\n", h.GetLgConfigK())
+	fmt.Fprintf(&sb, "  Hll Target     : %s\n", h.GetTgtHllType())
+	fmt.Fprintf(&sb, "  Current Mode   : %s\n", h.GetCurMode())
+	fmt.Fprintf(&sb, "  LB             : %f\n", lb)
+	fmt.Fprintf(&sb, "  Estimate       : %f\n", est)
+	fmt.Fprintf(&sb, "  UB             : %f\n", ub)
+	fmt.Fprintf(&sb, "  OutOfOrder Flag: %t\n", h.sketch.isOutOfOrder())
+	switch sk := h.sketch.(type) {
+	case hllArray:
+		fmt.Fprintf(&sb, "  CurMin         : %d\n", sk.getCurMin())
+		fmt.Fprintf(&sb, "  NumAtCurMin    : %d\n", sk.getNumAtCurMin())
+		fmt.Fprintf(&sb, "  HipAccum       : %f\n", sk.getHipAccum())
+		fmt.Fprintf(&sb, "  KxQ0           : %g\n", sk.getKxQ0())
+		fmt.Fprintf(&sb, "  KxQ1           : %g\n", sk.getKxQ1())
+		fmt.Fprintf(&sb, "  Rebuild KxQ Flg: %t\n", sk.isRebuildCurMinNumKxQFlag())
+	case hllCoupon:
+		fmt.Fprintf(&sb, "  Coupon Count   : %d\n", sk.getCouponCount())
+	}
+	sb.WriteString("### End HLL sketch summary\n")
+	return sb.String()
 }
 
 func (h *hllSketchState) hash(bs []byte) (uint64, uint64) {

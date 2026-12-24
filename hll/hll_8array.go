@@ -125,7 +125,7 @@ func convertToHll8(srcAbsHllArr hllArray) (hllSketchStateI, error) {
 }
 
 func (h *hll8ArrayImpl) couponUpdate(coupon int) (hllSketchStateI, error) {
-	newValue := coupon >> keyBits26
+	newValue := getPairValue(coupon)
 	slotNo := coupon & h.slotNoMask
 	err := h.updateSlotWithKxQ(slotNo, newValue)
 	return h, err

@@ -130,7 +130,7 @@ func getPairLow26(pair int) int {
 // getPairValue returns the value of the pair.
 // The value is the upper 6 bits of the pair.
 func getPairValue(pair int) int {
-	return pair >> keyBits26
+	return int(uint32(pair) >> keyBits26)
 }
 
 func checkNumStdDev(numStdDev int) error {

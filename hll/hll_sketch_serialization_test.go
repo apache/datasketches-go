@@ -67,6 +67,36 @@ func TestGenerateGoSnapshots(t *testing.T) {
 		err = os.WriteFile(fmt.Sprintf("%s/hll8_n%d_go.sk", internal.GoPath, n), sl8, 0644)
 		assert.NoError(t, err)
 	}
+
+	for name, data := range unionSnapshots(t) {
+		err := os.WriteFile(fmt.Sprintf("%s/%s_go.sk", internal.GoPath, name), data, 0644)
+		assert.NoError(t, err)
+	}
+}
+
+func unionSnapshots(tb testing.TB) map[string][]byte {
+	tb.Helper()
+	union, err := NewUnionWithDefault()
+	require.NoError(tb, err)
+	for _, input := range []struct{ start, n int }{{0, 1000}, {500, 20}, {2000, 5000}} {
+		sk, err := NewHllSketch(defaultLgK, TgtHllTypeHll8)
+		require.NoError(tb, err)
+		for i := input.start; i < input.start+input.n; i++ {
+			require.NoError(tb, sk.UpdateUInt64(uint64(i)))
+		}
+		require.NoError(tb, union.UpdateSketch(sk))
+	}
+
+	images := map[string][]byte{}
+	for tag, tgt := range map[string]TgtHllType{"hll4": TgtHllTypeHll4, "hll6": TgtHllTypeHll6, "hll8": TgtHllTypeHll8} {
+		result, err := union.GetResult(tgt)
+		require.NoError(tb, err)
+		images[tag+"_union"], err = result.ToCompactSlice()
+		require.NoError(tb, err)
+		images[tag+"_unionupd"], err = result.ToUpdatableSlice()
+		require.NoError(tb, err)
+	}
+	return images
 }
 
 func TestJavaCompat(t *testing.T) {
@@ -239,6 +269,21 @@ func TestGoCompat(t *testing.T) {
 	}
 }
 
+func TestUnionJavaCompat(t *testing.T) {
+	for name, got := range unionSnapshots(t) {
+		t.Run(name, func(t *testing.T) {
+			want := testutil.ReadSnapshot(t, fmt.Sprintf("%s/%s_java.sk", internal.JavaPath, name))
+			assert.Equal(t, want, got)
+
+			sketch, err := NewHllSketchFromSlice(want, true)
+			require.NoError(t, err)
+			est, err := sketch.GetEstimate()
+			assert.NoError(t, err)
+			assert.InDelta(t, 6000, est, 6000*0.02)
+		})
+	}
+}
+
 func setCompactFlag(flags byte) byte {
 	return flags | compactFlagMask
 }
@@ -336,14 +381,14 @@ func TestDeserializeRejectsInconsistentState(t *testing.T) {
 	})
 }
 
-type couponImage struct {
+type invalidImage struct {
 	name string
 	data []byte
 }
 
-func invalidCouponImages(tb testing.TB) []couponImage {
+func invalidCouponImages(tb testing.TB) []invalidImage {
 	tb.Helper()
-	var images []couponImage
+	var images []invalidImage
 	for _, n := range []int{5, 20} { // LIST, SET
 		for _, compact := range []bool{true, false} {
 			valid := serializedSketch(tb, 12, TgtHllTypeHll8, n, compact)
@@ -365,7 +410,7 @@ func invalidCouponImages(tb testing.TB) []couponImage {
 			add := func(name string, corrupt func(b []byte)) {
 				b := append([]byte(nil), valid...)
 				corrupt(b)
-				images = append(images, couponImage{fmt.Sprintf("%s compact=%t %s", mode, compact, name), b})
+				images = append(images, invalidImage{fmt.Sprintf("%s compact=%t %s", mode, compact, name), b})
 			}
 			add("empty flag with coupons", func(b []byte) {
 				insertEmptyFlag(b, true)
@@ -387,6 +432,74 @@ func invalidCouponImages(tb testing.TB) []couponImage {
 
 func TestDeserializeRejectsInvalidCoupons(t *testing.T) {
 	for _, image := range invalidCouponImages(t) {
+		t.Run(image.name, func(t *testing.T) {
+			_, err := NewHllSketchFromSlice(image.data, true)
+			assert.Error(t, err)
+			_, err = NewUnionFromSlice(image.data)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func invalidAuxImages(tb testing.TB) []invalidImage {
+	tb.Helper()
+	const (
+		lgK      = 12
+		slotA    = 5
+		slotB    = 6
+		auxStart = hllByteArrStart + 1<<(lgK-1)
+	)
+	sk, err := NewHllSketch(lgK, TgtHllTypeHll4)
+	require.NoError(tb, err)
+	for i := 0; i < 20000; i++ {
+		require.NoError(tb, sk.UpdateUInt64(uint64(i)))
+	}
+	for _, coupon := range []int{pair(slotA, 30), pair(slotB, 31)} {
+		_, err = sk.couponUpdate(coupon)
+		require.NoError(tb, err)
+	}
+
+	var images []invalidImage
+	for _, compact := range []bool{true, false} {
+		var valid []byte
+		if compact {
+			valid, err = sk.ToCompactSlice()
+		} else {
+			valid, err = sk.ToUpdatableSlice()
+		}
+		require.NoError(tb, err)
+		_, err = NewHllSketchFromSlice(valid, true)
+		require.NoError(tb, err)
+
+		curMin, auxCount := extractCurMin(valid), extractAuxCount(valid)
+		offsets := map[int]int{}
+		for off := auxStart; off < len(valid); off += 4 {
+			if entry := int(binary.LittleEndian.Uint32(valid[off:])); entry != empty {
+				offsets[getPairLow26(entry)] = off
+			}
+		}
+		require.Len(tb, offsets, auxCount)
+		require.Contains(tb, offsets, slotA)
+		require.Contains(tb, offsets, slotB)
+		require.NotContains(tb, offsets, 10)
+
+		add := func(name string, off int, v int) {
+			b := append([]byte(nil), valid...)
+			binary.LittleEndian.PutUint32(b[off:], uint32(v))
+			images = append(images, invalidImage{fmt.Sprintf("compact=%t %s", compact, name), b})
+		}
+		add("count too low", auxCountInt, auxCount-1)
+		add("count too high", auxCountInt, auxCount+1)
+		add("slot out of range", offsets[slotA], pair(slotA|1<<lgK, 30))
+		add("value fits in register", offsets[slotA], pair(slotA, curMin+auxToken-1))
+		add("entry for register without token", offsets[slotA], pair(10, 30))
+		add("duplicate entry", offsets[slotB], pair(slotA, 30))
+	}
+	return images
+}
+
+func TestDeserializeRejectsInvalidAux(t *testing.T) {
+	for _, image := range invalidAuxImages(t) {
 		t.Run(image.name, func(t *testing.T) {
 			_, err := NewHllSketchFromSlice(image.data, true)
 			assert.Error(t, err)
@@ -433,6 +546,9 @@ func FuzzNewHllSketchFromSlice(f *testing.F) {
 		}
 	}
 	for _, image := range invalidCouponImages(f) {
+		f.Add(image.data)
+	}
+	for _, image := range invalidAuxImages(f) {
 		f.Add(image.data)
 	}
 	// Inputs found by fuzzing that used to decode and then panic on a later operation.

@@ -48,7 +48,7 @@ func newAuxHashMap(lgAuxArrInts int, lgConfigK int) *auxHashMap {
 }
 
 // deserializeAuxHashMap returns a new auxHashMap from the given byte array.
-func deserializeAuxHashMap(byteArray []byte, offset int, lgConfigL int, auxCount int, srcCompact bool) (*auxHashMap, error) {
+func deserializeAuxHashMap(byteArray []byte, offset int, lgConfigL int, curMin int, auxCount int, srcCompact bool) (*auxHashMap, error) {
 	var (
 		lgAuxArrInts int
 	)
@@ -71,32 +71,26 @@ func deserializeAuxHashMap(byteArray []byte, offset int, lgConfigL int, auxCount
 		return nil, fmt.Errorf("possible Corruption: invalid aux count %d or lgArr %d", auxCount, lgAuxArrInts)
 	}
 	auxMap := newAuxHashMap(lgAuxArrInts, lgConfigL)
-	configKMask := (1 << lgConfigL) - 1
+	// A register holds auxToken only when its value does not fit in 4 bits above curMin.
+	minValue := curMin + auxToken
 
-	if srcCompact {
-		for i := 0; i < auxCount; i++ {
-			pair := int(binary.LittleEndian.Uint32(byteArray[offset+(i<<2) : offset+(i<<2)+4]))
-			slotNo := getPairLow26(pair) & configKMask
-			value := getPairValue(pair)
-			err := auxMap.mustAdd(slotNo, value) //increments count
-			if err != nil {
-				return nil, err
-			}
+	for i := 0; i < arrInts; i++ {
+		pair := int(binary.LittleEndian.Uint32(byteArray[offset+(i<<2) : offset+(i<<2)+4]))
+		if pair == empty {
+			continue
 		}
-	} else { //updatable
-		auxArrInts := 1 << lgAuxArrInts
-		for i := 0; i < auxArrInts; i++ {
-			pair := int(binary.LittleEndian.Uint32(byteArray[offset+(i<<2) : offset+(i<<2)+4]))
-			if pair == empty {
-				continue
-			}
-			slotNo := getPairLow26(pair) & configKMask
-			value := getPairValue(pair)
-			err := auxMap.mustAdd(slotNo, value) //increments count
-			if err != nil {
-				return nil, err
-			}
+		slotNo := getPairLow26(pair)
+		value := getPairValue(pair)
+		if slotNo >= 1<<lgConfigL || value < minValue {
+			return nil, fmt.Errorf("possible corruption: invalid aux entry at %d: %s", i, pairString(pair))
 		}
+		err := auxMap.mustAdd(slotNo, value) //increments count
+		if err != nil {
+			return nil, err
+		}
+	}
+	if auxMap.auxCount != auxCount {
+		return nil, fmt.Errorf("possible corruption: aux count %d != aux entries %d", auxCount, auxMap.auxCount)
 	}
 	return auxMap, nil
 }

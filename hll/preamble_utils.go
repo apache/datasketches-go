@@ -118,6 +118,10 @@ func extractListCount(byteArr []byte) int {
 	return int(byteArr[listCountByte] & 0xFF)
 }
 
+func extractEmptyFlag(byteArr []byte) bool {
+	return (byteArr[flagsByte] & emptyFlagMask) > 0
+}
+
 func extractCompactFlag(byteArr []byte) bool {
 	return (int(byteArr[flagsByte]) & compactFlagMask) > 0
 }

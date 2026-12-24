@@ -238,12 +238,22 @@ func deserializeCouponHashSet(byteArray []byte) (hllCoupon, error) {
 	if lgCouponArrInts > lgConfigK-3 || resizeDenom*couponCount > resizeNumber<<lgCouponArrInts || len(byteArray) < memArrStart+(arrInts<<2) {
 		return nil, fmt.Errorf("possible Corruption: invalid set count %d or lgArr %d", couponCount, lgCouponArrInts)
 	}
+	if extractEmptyFlag(byteArray) && couponCount != 0 {
+		return nil, fmt.Errorf("possible corruption: empty flag set with set count %d", couponCount)
+	}
 	if memIsCompact {
-		for it := 0; it < couponCount && err == nil; it++ {
-			_, err = set.couponUpdate(int(binary.LittleEndian.Uint32(byteArray[memArrStart+(it<<2) : memArrStart+(it<<2)+4])))
+		for it := 0; it < couponCount; it++ {
+			coupon := int(binary.LittleEndian.Uint32(byteArray[memArrStart+(it<<2) : memArrStart+(it<<2)+4]))
+			if getPairValue(coupon) == empty {
+				return nil, fmt.Errorf("possible corruption: set coupon %d at %d has no value", coupon, it)
+			}
+			if _, err := set.couponUpdate(coupon); err != nil {
+				return nil, err
+			}
 		}
-		if err != nil {
-			return nil, err
+		// couponUpdate ignores duplicates, so they show up as a lower count.
+		if set.couponCount != couponCount {
+			return nil, fmt.Errorf("possible corruption: set count %d != distinct coupons %d", couponCount, set.couponCount)
 		}
 	} else {
 		set.couponCount = couponCount
@@ -254,6 +264,9 @@ func deserializeCouponHashSet(byteArray []byte) (hllCoupon, error) {
 		for it := 0; it < couponArrInts; it++ {
 			coupon := int(binary.LittleEndian.Uint32(byteArray[hashSetIntArrStart+(it<<2) : hashSetIntArrStart+(it<<2)+4]))
 			if coupon != empty {
+				if getPairValue(coupon) == empty {
+					return nil, fmt.Errorf("possible corruption: set coupon %d at %d has no value", coupon, it)
+				}
 				validCount++
 			}
 			srcIntArr[it] = coupon

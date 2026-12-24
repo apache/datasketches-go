@@ -276,7 +276,7 @@ func (s *ArrayOfNumbersUpdateSketch[V]) UpdateInt64(key int64, values []V) error
 
 // UpdateUint32 updates this sketch with a given unsigned 32-bit integer
 func (s *ArrayOfNumbersUpdateSketch[V]) UpdateUint32(key uint32, values []V) error {
-	return s.UpdateInt64(int64(key), values)
+	return s.UpdateInt64(int64(int32(key)), values)
 }
 
 // UpdateInt32 updates this sketch with a given signed 32-bit integer
@@ -304,7 +304,7 @@ func (s *ArrayOfNumbersUpdateSketch[V]) UpdateInt32(key int32, values []V) error
 
 // UpdateUint16 updates this sketch with a given unsigned 16-bit integer
 func (s *ArrayOfNumbersUpdateSketch[V]) UpdateUint16(key uint16, values []V) error {
-	return s.UpdateInt32(int32(key), values)
+	return s.UpdateInt64(int64(int16(key)), values)
 }
 
 // UpdateInt16 updates this sketch with a given signed 16-bit integer
@@ -314,7 +314,7 @@ func (s *ArrayOfNumbersUpdateSketch[V]) UpdateInt16(key int16, values []V) error
 
 // UpdateUint8 updates this sketch with a given unsigned 8-bit integer
 func (s *ArrayOfNumbersUpdateSketch[V]) UpdateUint8(key uint8, values []V) error {
-	return s.UpdateInt32(int32(key), values)
+	return s.UpdateInt64(int64(int8(key)), values)
 }
 
 // UpdateInt8 updates this sketch with a given signed 8-bit integer

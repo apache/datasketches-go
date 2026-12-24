@@ -1135,6 +1135,7 @@ type keyUpdater[V any] interface {
 	UpdateUint8(key uint8, value V) error
 	UpdateUint16(key uint16, value V) error
 	UpdateUint32(key uint32, value V) error
+	UpdateUint64(key uint64, value V) error
 	UpdateString(key string, value V) error
 }
 
@@ -1150,9 +1151,10 @@ func testHashMatchesJava[U keyUpdater[V], V any](t *testing.T, value V, newSketc
 		{"int32 -5", func(s U) error { return s.UpdateInt32(-5, value) }, 0x3ec8a6da436be124},
 		{"int16 -5", func(s U) error { return s.UpdateInt16(-5, value) }, 0x3ec8a6da436be124},
 		{"int8 -5", func(s U) error { return s.UpdateInt8(-5, value) }, 0x3ec8a6da436be124},
-		{"uint8 200", func(s U) error { return s.UpdateUint8(200, value) }, 0x36d06f492660a2d7},
-		{"uint16 40000", func(s U) error { return s.UpdateUint16(40000, value) }, 0x3f76da690e52a41e},
-		{"uint32 3000000000", func(s U) error { return s.UpdateUint32(3000000000, value) }, 0x0e475718380ede7d},
+		{"uint8 200", func(s U) error { return s.UpdateUint8(200, value) }, 0x11e7b7dc17a6b32b},
+		{"uint16 40000", func(s U) error { return s.UpdateUint16(40000, value) }, 0x607c232ccd201367},
+		{"uint32 3000000000", func(s U) error { return s.UpdateUint32(3000000000, value) }, 0x33e1f3b1541fc8c0},
+		{"uint64 3000000000", func(s U) error { return s.UpdateUint64(3000000000, value) }, 0x0e475718380ede7d},
 		{"string", func(s U) error { return s.UpdateString("test", value) }, 0x1fbe864d58e288b2},
 		{"string longer than 16 bytes", func(s U) error { return s.UpdateString("a longer string than 16 bytes", value) }, 0x2ed32dd65303fc2e},
 		{"string non-ASCII", func(s U) error { return s.UpdateString("가나다", value) }, 0x5a4a073f403e2fb6},

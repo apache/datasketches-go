@@ -36,11 +36,11 @@ func TestByteArrRemainderGT8(t *testing.T) {
 	}
 }
 
-func BenchmarkHashCharSliceMurmur3(b *testing.B) {
+func BenchmarkHashByteArrMurmur3(b *testing.B) {
 	b.Run("custom murmur3", func(b *testing.B) {
 		key := []byte("The quick brown fox jumps over the lazy dog")
 		for i := 0; i < b.N; i++ {
-			HashCharSliceMurmur3(key, 0, len(key), 0)
+			HashByteArrMurmur3(key, 0, len(key), 0)
 		}
 	})
 

@@ -1127,3 +1127,56 @@ func TestStartingTableSize(t *testing.T) {
 		})
 	}
 }
+
+type keyUpdater[V any] interface {
+	UpdateInt32(key int32, value V) error
+	UpdateInt16(key int16, value V) error
+	UpdateInt8(key int8, value V) error
+	UpdateUint8(key uint8, value V) error
+	UpdateUint16(key uint16, value V) error
+	UpdateUint32(key uint32, value V) error
+	UpdateString(key string, value V) error
+}
+
+func testHashMatchesJava[U keyUpdater[V], V any](t *testing.T, value V, newSketch func() (U, error), hashes func(s U) []uint64) {
+	t.Helper()
+	tests := []struct {
+		name   string
+		update func(s U) error
+		hash   uint64
+	}{
+		{"int32 5", func(s U) error { return s.UpdateInt32(5, value) }, 0x14cc9146727332bd},
+		{"int32 0", func(s U) error { return s.UpdateInt32(0, value) }, 0x204480c8ee616be5},
+		{"int32 -5", func(s U) error { return s.UpdateInt32(-5, value) }, 0x3ec8a6da436be124},
+		{"int16 -5", func(s U) error { return s.UpdateInt16(-5, value) }, 0x3ec8a6da436be124},
+		{"int8 -5", func(s U) error { return s.UpdateInt8(-5, value) }, 0x3ec8a6da436be124},
+		{"uint8 200", func(s U) error { return s.UpdateUint8(200, value) }, 0x36d06f492660a2d7},
+		{"uint16 40000", func(s U) error { return s.UpdateUint16(40000, value) }, 0x3f76da690e52a41e},
+		{"uint32 3000000000", func(s U) error { return s.UpdateUint32(3000000000, value) }, 0x0e475718380ede7d},
+		{"string", func(s U) error { return s.UpdateString("test", value) }, 0x1fbe864d58e288b2},
+		{"string longer than 16 bytes", func(s U) error { return s.UpdateString("a longer string than 16 bytes", value) }, 0x2ed32dd65303fc2e},
+		{"string non-ASCII", func(s U) error { return s.UpdateString("가나다", value) }, 0x5a4a073f403e2fb6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sketch, err := newSketch()
+			assert.NoError(t, err)
+			assert.NoError(t, tt.update(sketch))
+			assert.Equal(t, []uint64{tt.hash}, hashes(sketch))
+		})
+	}
+}
+
+func TestUpdateSketch_HashMatchesJava(t *testing.T) {
+	testHashMatchesJava(t, 1,
+		func() (*UpdateSketch[*int32Summary, int32], error) {
+			return NewUpdateSketch[*int32Summary, int32](newInt32Summary)
+		},
+		func(s *UpdateSketch[*int32Summary, int32]) []uint64 {
+			var hashes []uint64
+			for hash := range s.All() {
+				hashes = append(hashes, hash)
+			}
+			return hashes
+		})
+}

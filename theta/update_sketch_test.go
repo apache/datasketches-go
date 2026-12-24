@@ -899,3 +899,31 @@ func TestStartingTableSize(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateSketch_HashMatchesJava(t *testing.T) {
+	tests := []struct {
+		name   string
+		update func(s *QuickSelectUpdateSketch) error
+		hash   uint64
+	}{
+		{"int32 5", func(s *QuickSelectUpdateSketch) error { return s.UpdateInt32(5) }, 0x14cc9146727332bd},
+		{"int32 0", func(s *QuickSelectUpdateSketch) error { return s.UpdateInt32(0) }, 0x204480c8ee616be5},
+		{"int32 -5", func(s *QuickSelectUpdateSketch) error { return s.UpdateInt32(-5) }, 0x3ec8a6da436be124},
+		{"int16 -5", func(s *QuickSelectUpdateSketch) error { return s.UpdateInt16(-5) }, 0x3ec8a6da436be124},
+		{"int8 -5", func(s *QuickSelectUpdateSketch) error { return s.UpdateInt8(-5) }, 0x3ec8a6da436be124},
+		{"uint8 200", func(s *QuickSelectUpdateSketch) error { return s.UpdateUint8(200) }, 0x36d06f492660a2d7},
+		{"uint16 40000", func(s *QuickSelectUpdateSketch) error { return s.UpdateUint16(40000) }, 0x3f76da690e52a41e},
+		{"uint32 3000000000", func(s *QuickSelectUpdateSketch) error { return s.UpdateUint32(3000000000) }, 0x0e475718380ede7d},
+		{"string", func(s *QuickSelectUpdateSketch) error { return s.UpdateString("test") }, 0x1fbe864d58e288b2},
+		{"string longer than 16 bytes", func(s *QuickSelectUpdateSketch) error { return s.UpdateString("a longer string than 16 bytes") }, 0x2ed32dd65303fc2e},
+		{"string non-ASCII", func(s *QuickSelectUpdateSketch) error { return s.UpdateString("가나다") }, 0x5a4a073f403e2fb6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sketch, err := NewQuickSelectUpdateSketch()
+			assert.NoError(t, err)
+			assert.NoError(t, tt.update(sketch))
+			assert.Equal(t, []uint64{tt.hash}, slices.Collect(sketch.All()))
+		})
+	}
+}

@@ -103,30 +103,12 @@ func (t *Hashtable) Copy() *Hashtable {
 
 // HashStringAndScreen computes the hash of string and checks if it passes theta threshold
 func (t *Hashtable) HashStringAndScreen(data string) (uint64, error) {
-	t.isEmpty = false
-	h1, _ := internal.HashCharSliceMurmur3([]byte(data), 0, len(data), t.seed)
-	hash := h1 >> 1
-	if hash >= t.theta {
-		return 0, ErrHashExceedsTheta
-	}
-	if hash == 0 {
-		return 0, ErrZeroHashValue
-	}
-	return hash, nil
+	return t.HashBytesAndScreen([]byte(data))
 }
 
 // HashInt32AndScreen computes the hash of int32 and checks if it passes theta threshold
 func (t *Hashtable) HashInt32AndScreen(data int32) (uint64, error) {
-	t.isEmpty = false
-	h1, _ := internal.HashInt32SliceMurmur3([]int32{data}, 0, 1, t.seed)
-	hash := h1 >> 1
-	if hash >= t.theta {
-		return 0, ErrHashExceedsTheta
-	}
-	if hash == 0 {
-		return 0, ErrZeroHashValue
-	}
-	return hash, nil
+	return t.HashInt64AndScreen(int64(data))
 }
 
 // HashInt64AndScreen computes the hash of int64 and checks if it passes theta threshold

@@ -740,3 +740,17 @@ func TestArrayOfNumbersUpdateSketch_MultipleValues(t *testing.T) {
 	}
 	assert.Equal(t, []float64{11.0, 22.0, 33.0, 44.0, 55.0}, totalSum)
 }
+
+func TestArrayOfNumbersUpdateSketch_HashMatchesJava(t *testing.T) {
+	testHashMatchesJava(t, []float64{1.0},
+		func() (*ArrayOfNumbersUpdateSketch[float64], error) {
+			return NewArrayOfNumbersUpdateSketch[float64](1)
+		},
+		func(s *ArrayOfNumbersUpdateSketch[float64]) []uint64 {
+			var hashes []uint64
+			for hash := range s.All() {
+				hashes = append(hashes, hash)
+			}
+			return hashes
+		})
+}

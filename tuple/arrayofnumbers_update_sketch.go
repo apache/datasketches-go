@@ -324,7 +324,7 @@ func (s *ArrayOfNumbersUpdateSketch[V]) UpdateInt8(key int8, values []V) error {
 
 // UpdateFloat64 updates this sketch with a given double-precision floating point value
 func (s *ArrayOfNumbersUpdateSketch[V]) UpdateFloat64(key float64, values []V) error {
-	return s.UpdateInt64(canonicalDouble(key), values)
+	return s.UpdateInt64(internal.CanonicalDouble(key), values)
 }
 
 // UpdateFloat32 updates this sketch with a given floating point value

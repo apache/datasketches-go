@@ -58,6 +58,18 @@ type HllSketch interface {
 	// UpdateInt64 present the given signed 64-bit integer as a potential unique item.
 	UpdateInt64(datum int64) error
 
+	// UpdateFloat64 present the given float64 as a potential unique item.
+	// -0.0 is treated as 0.0, and all NaN values are treated as the same item.
+	UpdateFloat64(datum float64) error
+
+	// UpdateInt32Slice present the given int32 slice as a single potential unique item.
+	// An empty slice is ignored.
+	UpdateInt32Slice(datum []int32) error
+
+	// UpdateInt64Slice present the given int64 slice as a single potential unique item.
+	// An empty slice is ignored.
+	UpdateInt64Slice(datum []int64) error
+
 	// UpdateSlice present the given byte slice as a potential unique item.
 	UpdateSlice(datum []byte) error
 
@@ -282,6 +294,26 @@ func (h *hllSketchState) UpdateUInt64(datum uint64) error {
 
 func (h *hllSketchState) UpdateInt64(datum int64) error {
 	return h.UpdateUInt64(uint64(datum))
+}
+
+func (h *hllSketchState) UpdateFloat64(datum float64) error {
+	return h.UpdateInt64(internal.CanonicalDouble(datum))
+}
+
+func (h *hllSketchState) UpdateInt32Slice(datum []int32) error {
+	if len(datum) == 0 {
+		return nil
+	}
+	_, err := h.couponUpdate(coupon(internal.HashInt32SliceMurmur3(datum, 0, len(datum), internal.DEFAULT_UPDATE_SEED)))
+	return err
+}
+
+func (h *hllSketchState) UpdateInt64Slice(datum []int64) error {
+	if len(datum) == 0 {
+		return nil
+	}
+	_, err := h.couponUpdate(coupon(internal.HashInt64SliceMurmur3(datum, 0, len(datum), internal.DEFAULT_UPDATE_SEED)))
+	return err
 }
 
 func (h *hllSketchState) UpdateSlice(datum []byte) error {

@@ -53,6 +53,16 @@ func PutShortLE(array []byte, offset int, value int) {
 	array[offset+1] = byte(value >> 8)
 }
 
+// CanonicalDouble canonicalizes double values for Java compatibility
+func CanonicalDouble(value float64) int64 {
+	if value == 0.0 {
+		value = 0.0 // canonicalize -0.0 to 0.0
+	} else if math.IsNaN(value) {
+		return 0x7ff8000000000000 // canonicalize NaN using value from Java's Double.doubleToLongBits()
+	}
+	return int64(math.Float64bits(value))
+}
+
 // InvPow2 returns 2^(-e).
 func InvPow2(e int) (float64, error) {
 	if (e | 1024 - e - 1) < 0 {

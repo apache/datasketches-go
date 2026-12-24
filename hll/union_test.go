@@ -445,6 +445,62 @@ func unionResultImage(t *testing.T, u Union) ([]byte, string) {
 	return img, fmt.Sprintf("%d bytes sha256=%x", len(img), sha256.Sum256(img))
 }
 
+func TestUnionUpdateUnion(t *testing.T) {
+	newUnion := func(lgMaxK int, ranges ...[2]int64) Union {
+		u, err := NewUnion(lgMaxK)
+		assert.NoError(t, err)
+		for _, r := range ranges {
+			assert.NoError(t, u.UpdateSketch(buildRangeSketch(t, lgMaxK, TgtHllTypeHll4, r[0], r[1])))
+		}
+		return u
+	}
+	dests := map[string][][2]int64{
+		"empty": nil,
+		"list":  {{0, 5}},
+		"set":   {{0, 100}},
+		"hll":   {{0, 5000}},
+	}
+	srcs := map[string][][2]int64{
+		"empty":       nil,
+		"list":        {{3, 8}},
+		"set":         {{50, 150}},
+		"hll":         {{3000, 8000}},
+		"hll rebuild": {{3000, 8000}, {6000, 11000}}, // KxQ rebuild is still pending
+	}
+	for destName, dest := range dests {
+		for srcName, src := range srcs {
+			for _, srcLgK := range []int{11, 12, 13} {
+				t.Run(fmt.Sprintf("%s from %s lgK%d", destName, srcName, srcLgK), func(t *testing.T) {
+					source := newUnion(srcLgK, src...)
+					got := newUnion(12, dest...)
+					assert.NoError(t, got.UpdateUnion(source))
+
+					res, err := newUnion(srcLgK, src...).GetResult(TgtHllTypeHll8)
+					assert.NoError(t, err)
+					want := newUnion(12, dest...)
+					assert.NoError(t, want.UpdateSketch(res))
+					_, wantImage := unionResultImage(t, want)
+					_, gotImage := unionResultImage(t, got)
+					assert.Equal(t, wantImage, gotImage)
+
+					for i := int64(20000); i < 21000; i++ {
+						assert.NoError(t, got.UpdateInt64(i))
+					}
+					_, wantImage = unionResultImage(t, newUnion(srcLgK, src...))
+					_, gotImage = unionResultImage(t, source)
+					assert.Equal(t, wantImage, gotImage, "source changed")
+				})
+			}
+		}
+	}
+
+	u := newUnion(12, [2]int64{0, 5})
+	assert.NoError(t, u.UpdateUnion(nil))
+	est, err := u.GetEstimate()
+	assert.NoError(t, err)
+	assert.InDelta(t, 5, est, 0.001)
+}
+
 func TestUnionRebuildIsMergeOrderIndependent(t *testing.T) {
 	const lgK = 12
 	in := []HllSketch{

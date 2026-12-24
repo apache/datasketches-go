@@ -52,6 +52,8 @@ type Union interface {
 	ToUpdatableSlice() ([]byte, error)
 
 	UpdateSketch(sketch HllSketch) error
+	// UpdateUnion merges the given union into this union. The given union is not changed.
+	UpdateUnion(union Union) error
 	GetResult(tgtHllType TgtHllType) (HllSketch, error)
 
 	// String returns a human-readable summary of the union's internal sketch, in the same form as
@@ -190,6 +192,13 @@ func (u *unionImpl) UpdateSketch(sketch HllSketch) error {
 	}
 	u.gadget.(*hllSketchState).sketch = un
 	return nil
+}
+
+func (u *unionImpl) UpdateUnion(union Union) error {
+	if union == nil {
+		return nil
+	}
+	return u.UpdateSketch(union.(*unionImpl).gadget)
 }
 
 func (u *unionImpl) GetLgConfigK() int {

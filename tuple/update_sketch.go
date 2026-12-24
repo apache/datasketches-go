@@ -361,7 +361,7 @@ func (s *UpdateSketch[S, V]) UpdateInt64(key int64, value V) error {
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that the input string is encoded as valid UTF-8.
 func (s *UpdateSketch[S, V]) UpdateUint32(key uint32, value V) error {
-	return s.UpdateInt64(int64(key), value)
+	return s.UpdateInt64(int64(int32(key)), value)
 }
 
 // UpdateInt32 updates this sketch with a given signed 32-bit integer.
@@ -394,7 +394,7 @@ func (s *UpdateSketch[S, V]) UpdateInt32(key int32, value V) error {
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that the input string is encoded as valid UTF-8.
 func (s *UpdateSketch[S, V]) UpdateUint16(key uint16, value V) error {
-	return s.UpdateInt32(int32(key), value)
+	return s.UpdateInt64(int64(int16(key)), value)
 }
 
 // UpdateInt16 updates this sketch with a given signed 16-bit integer.
@@ -412,7 +412,7 @@ func (s *UpdateSketch[S, V]) UpdateInt16(key int16, value V) error {
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that the input string is encoded as valid UTF-8.
 func (s *UpdateSketch[S, V]) UpdateUint8(key uint8, value V) error {
-	return s.UpdateInt32(int32(key), value)
+	return s.UpdateInt64(int64(int8(key)), value)
 }
 
 // UpdateInt8 updates this sketch with a given signed 8-bit integer.

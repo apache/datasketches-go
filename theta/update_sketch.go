@@ -284,7 +284,7 @@ func (s *QuickSelectUpdateSketch) UpdateInt64(value int64) error {
 // UpdateUint32 updates this sketch with a given unsigned 32-bit integer
 // Only update when the value is not existing
 func (s *QuickSelectUpdateSketch) UpdateUint32(value uint32) error {
-	return s.UpdateInt64(int64(value))
+	return s.UpdateInt64(int64(int32(value)))
 }
 
 // UpdateInt32 updates this sketch with a given signed 32-bit integer
@@ -310,7 +310,7 @@ func (s *QuickSelectUpdateSketch) UpdateInt32(value int32) error {
 // UpdateUint16 updates this sketch with a given unsigned 16-bit integer
 // Only update when the value is not existing
 func (s *QuickSelectUpdateSketch) UpdateUint16(value uint16) error {
-	return s.UpdateInt32(int32(value))
+	return s.UpdateInt64(int64(int16(value)))
 }
 
 // UpdateInt16 updates this sketch with a given signed 16-bit integer
@@ -322,7 +322,7 @@ func (s *QuickSelectUpdateSketch) UpdateInt16(value int16) error {
 // UpdateUint8 updates this sketch with a given unsigned 8-bit integer
 // Only update when the value is not existing
 func (s *QuickSelectUpdateSketch) UpdateUint8(value uint8) error {
-	return s.UpdateInt32(int32(value))
+	return s.UpdateInt64(int64(int8(value)))
 }
 
 // UpdateInt8 updates this sketch with a given signed 8-bit integer

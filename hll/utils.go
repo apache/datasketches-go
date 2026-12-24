@@ -129,7 +129,6 @@ func getPairLow26(pair int) int {
 
 // getPairValue returns the value of the pair.
 // The value is the upper 6 bits of the pair.
-// The shift is unsigned because a pair with a value >= 32 is negative when int is 32 bits.
 func getPairValue(pair int) int {
 	return int(uint32(pair) >> keyBits26)
 }

@@ -20,6 +20,7 @@ package hll
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 
@@ -474,4 +475,56 @@ func BenchmarkHLLMerge(b *testing.B) {
 			assert.NoError(b, err)
 		}
 	})
+}
+
+func TestUpdateMatchesJavaCoupon(t *testing.T) {
+	type updater interface {
+		UpdateFloat64(datum float64) error
+		UpdateInt32Slice(datum []int32) error
+		UpdateInt64Slice(datum []int64) error
+		IsEmpty() bool
+		ToCompactSlice() ([]byte, error)
+	}
+
+	tests := []struct {
+		name   string
+		update func(u updater) error
+		coupon uint32
+	}{
+		{"float64 0.0", func(u updater) error { return u.UpdateFloat64(0.0) }, 0x04c2d7cb},
+		{"float64 -0.0", func(u updater) error { return u.UpdateFloat64(math.Copysign(0, -1)) }, 0x04c2d7cb},
+		{"float64 NaN", func(u updater) error { return u.UpdateFloat64(math.NaN()) }, 0x18bd31eb},
+		{"float64 NaN with payload", func(u updater) error { return u.UpdateFloat64(math.Float64frombits(0xfff0000000000123)) }, 0x18bd31eb},
+		{"float64 1.5", func(u updater) error { return u.UpdateFloat64(1.5) }, 0x142a8222},
+		{"float64 -Inf", func(u updater) error { return u.UpdateFloat64(math.Inf(-1)) }, 0x0d46a3b1},
+		{"int32 negative", func(u updater) error { return u.UpdateInt32Slice([]int32{-1}) }, 0x055bf0a3},
+		{"int32 len 2", func(u updater) error { return u.UpdateInt32Slice([]int32{1, -2}) }, 0x13178da3},
+		{"int32 len 3", func(u updater) error { return u.UpdateInt32Slice([]int32{1, -2, 3}) }, 0x0811a25d},
+		{"int32 len 5", func(u updater) error { return u.UpdateInt32Slice([]int32{1, -2, 3, -4, 5}) }, 0x101acb06},
+		{"int32 empty", func(u updater) error { return u.UpdateInt32Slice([]int32{}) }, 0},
+		{"int32 nil", func(u updater) error { return u.UpdateInt32Slice(nil) }, 0},
+		{"int64 negative", func(u updater) error { return u.UpdateInt64Slice([]int64{-1}) }, 0x0be764d9},
+		{"int64 len 3", func(u updater) error { return u.UpdateInt64Slice([]int64{1, -2, 3}) }, 0x06fe676e},
+		{"int64 empty", func(u updater) error { return u.UpdateInt64Slice([]int64{}) }, 0},
+		{"int64 nil", func(u updater) error { return u.UpdateInt64Slice(nil) }, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sketch, err := NewHllSketchWithDefault()
+			assert.NoError(t, err)
+			union, err := NewUnionWithDefault()
+			assert.NoError(t, err)
+			for _, u := range []updater{sketch, union} {
+				assert.NoError(t, tt.update(u))
+				if tt.coupon == 0 {
+					assert.True(t, u.IsEmpty())
+					continue
+				}
+				b, err := u.ToCompactSlice()
+				assert.NoError(t, err)
+				assert.Equal(t, 1, extractListCount(b))
+				assert.Equal(t, tt.coupon, binary.LittleEndian.Uint32(b[listIntArrStart:]))
+			}
+		})
+	}
 }

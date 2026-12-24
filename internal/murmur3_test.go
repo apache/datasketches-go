@@ -18,6 +18,7 @@
 package internal
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/twmb/murmur3"
@@ -51,4 +52,28 @@ func BenchmarkHashByteArrMurmur3(b *testing.B) {
 		}
 	})
 
+}
+
+func TestIntSliceHashesMatchByteHash(t *testing.T) {
+	const seed = DEFAULT_UPDATE_SEED
+	ints := []int32{1, -2, 3, -4, 5, -6, 7, -8, 9}
+	longs := []int64{1, -2, 3, -4, 5}
+
+	var b []byte
+	for n := 1; n <= len(ints); n++ {
+		b = binary.LittleEndian.AppendUint32(b, uint32(ints[n-1]))
+		wantLo, wantHi := murmur3.SeedSum128(seed, seed, b)
+		if lo, hi := HashInt32SliceMurmur3(ints, 0, n, seed); lo != wantLo || hi != wantHi {
+			t.Errorf("int32 len %d: expected %x %x, got %x %x", n, wantLo, wantHi, lo, hi)
+		}
+	}
+
+	b = nil
+	for n := 1; n <= len(longs); n++ {
+		b = binary.LittleEndian.AppendUint64(b, uint64(longs[n-1]))
+		wantLo, wantHi := murmur3.SeedSum128(seed, seed, b)
+		if lo, hi := HashInt64SliceMurmur3(longs, 0, n, seed); lo != wantLo || hi != wantHi {
+			t.Errorf("int64 len %d: expected %x %x, got %x %x", n, wantLo, wantHi, lo, hi)
+		}
+	}
 }

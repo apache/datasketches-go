@@ -36,8 +36,8 @@ func HashInt32SliceMurmur3(key []int32, offsetInts int, lengthInts int, seed uin
 
 	// Process the 128-bit blocks (the body) into the hash
 	for i := 0; i < nblocks; i++ {
-		k1 := uint64(key[offsetInts+(i<<2)])   //offsetInts + 0, 4, 8, ...
-		k2 := uint64(key[offsetInts+(i<<2)+2]) //offsetInts + 2, 6, 10, ...
+		k1 := getUint64FromInt32s(key, offsetInts+(i<<2), 2)   //offsetInts + 0, 4, 8, ...
+		k2 := getUint64FromInt32s(key, offsetInts+(i<<2)+2, 2) //offsetInts + 2, 6, 10, ...
 		hashState.blockMix128(k1, k2)
 	}
 
@@ -49,11 +49,11 @@ func HashInt32SliceMurmur3(key []int32, offsetInts int, lengthInts int, seed uin
 	k1 := uint64(0)
 	k2 := uint64(0)
 	if rem > 2 {
-		k1 = uint64(key[offsetInts+tail]) //k2 -> whole; k1 -> partial
-		k2 = uint64(key[offsetInts+tail+2])
+		k1 = getUint64FromInt32s(key, offsetInts+tail, 2) //k1 -> whole; k2 -> partial
+		k2 = getUint64FromInt32s(key, offsetInts+tail+2, rem-2)
 	} else {
 		if rem != 0 {
-			k1 = uint64(key[offsetInts+tail]) //k1 -> whole(2), partial(1) or 0; k2 == 0
+			k1 = getUint64FromInt32s(key, offsetInts+tail, rem) //k1 -> whole(2), partial(1) or 0; k2 == 0
 		}
 	}
 
@@ -127,6 +127,14 @@ func getUint64(bArr []byte, index int, rem int) uint64 {
 	for i := rem - 1; i >= 0; i-- { //i= 7,6,5,4,3,2,1,0
 		b := bArr[index+i]
 		out ^= uint64(b&0xFF) << uint(i*8) //equivalent to |=
+	}
+	return out
+}
+
+func getUint64FromInt32s(iArr []int32, index int, rem int) uint64 {
+	var out uint64
+	for i := rem - 1; i >= 0; i-- { //i= 1,0
+		out ^= uint64(uint32(iArr[index+i])) << uint(i*32) //equivalent to |=
 	}
 	return out
 }

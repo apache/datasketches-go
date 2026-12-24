@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"strings"
 
 	"github.com/apache/datasketches-go/internal"
@@ -431,17 +430,7 @@ func (s *UpdateSketch[S, V]) UpdateInt8(key int8, value V) error {
 // cross-language compatibility, it is the caller's responsibility to ensure
 // that the input string is encoded as valid UTF-8.
 func (s *UpdateSketch[S, V]) UpdateFloat64(key float64, value V) error {
-	return s.UpdateInt64(canonicalDouble(key), value)
-}
-
-// canonicalDouble canonicalizes double values for Java compatibility
-func canonicalDouble(value float64) int64 {
-	if value == 0.0 {
-		value = 0.0 // canonicalize -0.0 to 0.0
-	} else if math.IsNaN(value) {
-		return 0x7ff8000000000000 // canonicalize NaN using value from Java's Double.doubleToLongBits()
-	}
-	return int64(math.Float64bits(value))
+	return s.UpdateInt64(internal.CanonicalDouble(key), value)
 }
 
 // UpdateFloat32 updates this sketch with a given floating point value.

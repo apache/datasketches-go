@@ -27,6 +27,9 @@ type Union interface {
 	// Updatable
 	UpdateUInt64(datum uint64) error
 	UpdateInt64(datum int64) error
+	UpdateFloat64(datum float64) error
+	UpdateInt32Slice(datum []int32) error
+	UpdateInt64Slice(datum []int64) error
 	UpdateSlice(datum []byte) error
 	UpdateString(datum string) error
 	Reset() error
@@ -153,6 +156,18 @@ func (u *unionImpl) UpdateUInt64(datum uint64) error {
 
 func (u *unionImpl) UpdateInt64(datum int64) error {
 	return u.gadget.UpdateInt64(datum)
+}
+
+func (u *unionImpl) UpdateFloat64(datum float64) error {
+	return u.gadget.UpdateFloat64(datum)
+}
+
+func (u *unionImpl) UpdateInt32Slice(datum []int32) error {
+	return u.gadget.UpdateInt32Slice(datum)
+}
+
+func (u *unionImpl) UpdateInt64Slice(datum []int64) error {
+	return u.gadget.UpdateInt64Slice(datum)
 }
 
 func (u *unionImpl) UpdateSlice(datum []byte) error {

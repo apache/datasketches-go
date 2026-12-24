@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"slices"
 	"strings"
 
@@ -335,17 +334,7 @@ func (s *QuickSelectUpdateSketch) UpdateInt8(value int8) error {
 // UpdateFloat64 updates this sketch with a given double-precision floating point value
 // Only update when the value is not existing
 func (s *QuickSelectUpdateSketch) UpdateFloat64(value float64) error {
-	return s.UpdateInt64(canonicalDouble(value))
-}
-
-// canonicalDouble canonicalizes double values for Java compatibility
-func canonicalDouble(value float64) int64 {
-	if value == 0.0 {
-		value = 0.0 // canonicalize -0.0 to 0.0
-	} else if math.IsNaN(value) {
-		return 0x7ff8000000000000 // canonicalize NaN using value from Java's Double.doubleToLongBits()
-	}
-	return int64(math.Float64bits(value))
+	return s.UpdateInt64(internal.CanonicalDouble(value))
 }
 
 // UpdateFloat32 updates this sketch with a given floating point value

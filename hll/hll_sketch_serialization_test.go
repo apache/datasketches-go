@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/apache/datasketches-go/internal"
 	"github.com/apache/datasketches-go/internal/testutil"
@@ -75,9 +76,7 @@ func TestJavaCompat(t *testing.T) {
 			filename := fmt.Sprintf("%s/hll4_n%d_java.sk", internal.JavaPath, n)
 			bytes := testutil.ReadSnapshot(t, filename)
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -93,9 +92,7 @@ func TestJavaCompat(t *testing.T) {
 			bytes := testutil.ReadSnapshot(t, filename)
 
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -110,9 +107,7 @@ func TestJavaCompat(t *testing.T) {
 			filename := fmt.Sprintf("%s/hll8_n%d_java.sk", internal.JavaPath, n)
 			bytes := testutil.ReadSnapshot(t, filename)
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -129,9 +124,7 @@ func TestCppCompat(t *testing.T) {
 			filename := fmt.Sprintf("%s/hll4_n%d_cpp.sk", internal.CppPath, n)
 			bytes := testutil.ReadSnapshot(t, filename)
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -147,9 +140,7 @@ func TestCppCompat(t *testing.T) {
 			bytes := testutil.ReadSnapshot(t, filename)
 
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -164,9 +155,7 @@ func TestCppCompat(t *testing.T) {
 			filename := fmt.Sprintf("%s/hll8_n%d_cpp.sk", internal.CppPath, n)
 			bytes := testutil.ReadSnapshot(t, filename)
 			sketch, err := NewHllSketchFromSlice(bytes, true)
-			if err != nil {
-				return
-			}
+			require.NoError(t, err, filename)
 
 			assert.Equal(t, 12, sketch.GetLgConfigK())
 			est, err := sketch.GetEstimate()
@@ -347,6 +336,66 @@ func TestDeserializeRejectsInconsistentState(t *testing.T) {
 	})
 }
 
+type couponImage struct {
+	name string
+	data []byte
+}
+
+func invalidCouponImages(tb testing.TB) []couponImage {
+	tb.Helper()
+	var images []couponImage
+	for _, n := range []int{5, 20} { // LIST, SET
+		for _, compact := range []bool{true, false} {
+			valid := serializedSketch(tb, 12, TgtHllTypeHll8, n, compact)
+			_, err := NewHllSketchFromSlice(valid, true)
+			require.NoError(tb, err)
+
+			mode, start := "list", listIntArrStart
+			if extractCurMode(valid) == curModeSet {
+				mode, start = "set", hashSetIntArrStart
+			}
+			var filled []int
+			for off := start; off < len(valid); off += 4 {
+				if binary.LittleEndian.Uint32(valid[off:]) != empty {
+					filled = append(filled, off)
+				}
+			}
+			require.Len(tb, filled, n)
+
+			add := func(name string, corrupt func(b []byte)) {
+				b := append([]byte(nil), valid...)
+				corrupt(b)
+				images = append(images, couponImage{fmt.Sprintf("%s compact=%t %s", mode, compact, name), b})
+			}
+			add("empty flag with coupons", func(b []byte) {
+				insertEmptyFlag(b, true)
+			})
+			add("coupon without value", func(b []byte) {
+				coupon := binary.LittleEndian.Uint32(b[filled[0]:])
+				binary.LittleEndian.PutUint32(b[filled[0]:], coupon&keyMask26)
+			})
+			add("zero coupon", func(b []byte) {
+				binary.LittleEndian.PutUint32(b[filled[0]:], 0)
+			})
+			add("duplicate coupon", func(b []byte) {
+				copy(b[filled[1]:filled[1]+4], b[filled[0]:filled[0]+4])
+			})
+		}
+	}
+	return images
+}
+
+func TestDeserializeRejectsInvalidCoupons(t *testing.T) {
+	for _, image := range invalidCouponImages(t) {
+		t.Run(image.name, func(t *testing.T) {
+			_, err := NewHllSketchFromSlice(image.data, true)
+			assert.Error(t, err)
+			_, err = NewUnionFromSlice(image.data)
+			assert.Error(t, err)
+		})
+	}
+}
+
 func TestRejectInvalidTgtHllType(t *testing.T) {
 	for _, tgt := range []TgtHllType{-1, 3} {
 		_, err := NewHllSketch(12, tgt)
@@ -382,6 +431,9 @@ func FuzzNewHllSketchFromSlice(f *testing.F) {
 				f.Add(serializedSketch(f, lgK, tgt, n, false))
 			}
 		}
+	}
+	for _, image := range invalidCouponImages(f) {
+		f.Add(image.data)
 	}
 	// Inputs found by fuzzing that used to decode and then panic on a later operation.
 	// LIST: duplicate coupons and an empty slot within count.

@@ -197,12 +197,15 @@ func deserializeCouponList(byteArray []byte) (hllCoupon, error) {
 	if couponCount >= len(list.couponIntArr) || len(byteArray) < listIntArrStart+(couponCount<<2) {
 		return nil, fmt.Errorf("possible Corruption: invalid list count: %d", couponCount)
 	}
+	if extractEmptyFlag(byteArray) && couponCount != 0 {
+		return nil, fmt.Errorf("possible corruption: empty flag set with list count %d", couponCount)
+	}
 	// TODO there must be a more efficient to reinterpret the byte array as an int array
 	base := listIntArrStart
 	for it := 0; it < couponCount; it++ {
 		coupon := int(binary.LittleEndian.Uint32(byteArray[base:]))
 		// couponUpdate assumes the first couponCount entries are filled and distinct.
-		if coupon == empty || slices.Contains(list.couponIntArr[:it], coupon) {
+		if getPairValue(coupon) == empty || slices.Contains(list.couponIntArr[:it], coupon) {
 			return nil, fmt.Errorf("possible corruption: invalid list coupon %d at %d", coupon, it)
 		}
 		list.couponIntArr[it] = coupon

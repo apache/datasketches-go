@@ -20,6 +20,7 @@ package cpc
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"testing"
@@ -126,6 +127,23 @@ func reencodePairs(t *testing.T, sketch *CpcSketch, mutate func(pairs []int, k i
 	return image
 }
 
+func TestDeserializeSeedMismatch(t *testing.T) {
+	const seed = uint64(123)
+	sketch, err := NewCpcSketch(11, seed)
+	assert.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		assert.NoError(t, sketch.UpdateUint64(uint64(i)))
+	}
+	image := toCompactSlice(t, sketch)
+
+	_, err = NewCpcSketchFromSliceWithDefault(image)
+	assert.ErrorContains(t, err, "seed hash mismatch")
+
+	restored, err := NewCpcSketchFromSlice(image, seed)
+	assert.NoError(t, err)
+	assert.Equal(t, sketch.GetEstimate(), restored.GetEstimate())
+}
+
 func TestDeserializeCorrupt(t *testing.T) {
 	t.Run("Truncated preamble", func(t *testing.T) {
 		image := toCompactSlice(t, newUpdatedSketch(t, 10, 100))
@@ -182,6 +200,30 @@ func TestDeserializeCorrupt(t *testing.T) {
 		binary.LittleEndian.PutUint32(image[hiFieldOffset[CpcFormatPinnedSlidingHip][hiFieldNumSV]:], numCoupons+1)
 		_, err := NewCpcSketchFromSliceWithDefault(image)
 		assert.ErrorContains(t, err, "exceeds numCoupons")
+	})
+
+	t.Run("numSV exceeds the SV stream", func(t *testing.T) {
+		image := toCompactSlice(t, newUpdatedSketch(t, 11, 100))
+		assert.Equal(t, CpcFormatSparseHybridHip, getFormat(image))
+		offset := hiFieldOffset[CpcFormatSparseHybridHip][hiFieldNumCoupons]
+		binary.LittleEndian.PutUint32(image[offset:], uint32(32*getSvLengthInts(image)+1))
+		_, err := NewCpcSketchFromSliceWithDefault(image)
+		assert.ErrorContains(t, err, "exceeds the capacity of svLengthInts")
+	})
+
+	t.Run("Stream length exceeds the image", func(t *testing.T) {
+		image := toCompactSlice(t, newUpdatedSketch(t, 11, 2000))
+		assert.Equal(t, CpcFormatPinnedSlidingHip, getFormat(image))
+		for _, field := range []int{hiFieldSVLengthInts, hiFieldWLengthInts} {
+			offset := hiFieldOffset[CpcFormatPinnedSlidingHip][field]
+			length := binary.LittleEndian.Uint32(image[offset:])
+			for _, corruptLength := range []uint32{length + 1, math.MaxUint32} {
+				corrupt := slices.Clone(image)
+				binary.LittleEndian.PutUint32(corrupt[offset:], corruptLength)
+				_, err := NewCpcSketchFromSliceWithDefault(corrupt)
+				assert.ErrorContains(t, err, "insufficient Image Bytes")
+			}
+		}
 	})
 
 	t.Run("Row out of range", func(t *testing.T) {

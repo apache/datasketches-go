@@ -299,12 +299,16 @@ func checkLoPreamble(bytes []byte) error {
 	return nil
 }
 
-func checkNumCoupons(lgK int, numCoupons, numSV uint64) error {
+func checkNumCoupons(lgK int, numCoupons, numSV uint64, svLengthInts int) error {
 	if numCoupons > uint64(64)<<lgK {
 		return fmt.Errorf("possible corruption: numCoupons %d exceeds the capacity for lgK %d", numCoupons, lgK)
 	}
 	if numSV > numCoupons {
 		return fmt.Errorf("possible corruption: numSV %d exceeds numCoupons %d", numSV, numCoupons)
+	}
+	// each surprising value takes at least one bit of the compressed stream
+	if numSV > 32*uint64(svLengthInts) {
+		return fmt.Errorf("possible corruption: numSV %d exceeds the capacity of svLengthInts %d", numSV, svLengthInts)
 	}
 	return nil
 }

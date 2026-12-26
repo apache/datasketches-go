@@ -18,6 +18,7 @@
 package cpc
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/apache/datasketches-go/internal"
@@ -141,5 +142,36 @@ func TestCpcWrapper_CheckIsCompressed(t *testing.T) {
 	_, err = NewCpcWrapperFromBytes(byteArr)
 	if err == nil {
 		t.Fatalf("Expected error or panic from isCompressed check, but got nil")
+	}
+}
+
+func TestCpcWrapper_MatchesSketch(t *testing.T) {
+	assertMatches := func(t *testing.T, sketch *CpcSketch) {
+		t.Helper()
+		wrapper, err := NewCpcWrapperFromBytes(toCompactSlice(t, sketch))
+		assert.NoError(t, err)
+		assert.Equal(t, sketch.GetLgK(), wrapper.GetLgK())
+		assert.Equal(t, sketch.GetEstimate(), wrapper.GetEstimate())
+		for kappa := 1; kappa <= 3; kappa++ {
+			assert.Equal(t, sketch.GetLowerBound(kappa), wrapper.GetLowerBound(kappa))
+			assert.Equal(t, sketch.GetUpperBound(kappa), wrapper.GetUpperBound(kappa))
+		}
+	}
+
+	for _, lgK := range []int{4, 11, 15} {
+		k := 1 << lgK
+		for _, n := range []int{1, k / 16, k / 4, k, 10 * k} {
+			t.Run(fmt.Sprintf("lgK=%d n=%d", lgK, n), func(t *testing.T) {
+				sketch := newUpdatedSketch(t, lgK, n)
+				assertMatches(t, sketch)
+
+				union, err := NewCpcUnionSketchWithDefault(lgK)
+				assert.NoError(t, err)
+				assert.NoError(t, union.Update(sketch))
+				merged, err := union.GetResult()
+				assert.NoError(t, err)
+				assertMatches(t, merged)
+			})
+		}
 	}
 }

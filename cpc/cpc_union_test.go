@@ -88,6 +88,55 @@ func TestCpcReduceK(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestCpcUnionOfDeserializedSketches(t *testing.T) {
+	type source struct{ lgK, n int }
+	const k = 1 << 11
+	tests := []struct {
+		name    string
+		sources []source
+	}{
+		{"Stays sparse", []source{{11, 1}, {11, 1}, {11, 1}}},
+		{"Sparse then graduates", []source{{11, 100}, {11, 100}, {11, 100}}},
+		{"Ascending flavors", []source{{11, k / 16}, {11, k / 4}, {11, k}, {11, 20 * k}}},
+		{"Descending flavors", []source{{11, 20 * k}, {11, k}, {11, k / 4}, {11, k / 16}}},
+		{"Empty sources", []source{{11, 0}, {11, k}, {11, 0}, {11, 3 * k}}},
+		{"Smaller lgK into sparse", []source{{11, 10}, {8, 10}}},
+		{"Smaller lgK graduates sparse", []source{{11, 100}, {8, 1}}},
+		{"Smaller lgK into matrix", []source{{11, k}, {8, 1}, {4, 1000}}},
+		{"Larger lgK", []source{{12, 100}, {12, k}, {12, 20 * k}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			union, err := NewCpcUnionSketchWithDefault(11)
+			assert.NoError(t, err)
+			lgK, end := 11, 0
+			for _, src := range tt.sources {
+				sketch, err := NewCpcSketchWithDefault(src.lgK)
+				assert.NoError(t, err)
+				start := max(0, end-src.n/2) // half of the items overlap the previous sources
+				end = start + src.n
+				for i := start; i < end; i++ {
+					assert.NoError(t, sketch.UpdateUint64(uint64(i)))
+				}
+				restored, err := NewCpcSketchFromSliceWithDefault(toCompactSlice(t, sketch))
+				assert.NoError(t, err)
+				assert.NoError(t, union.Update(restored))
+				lgK = min(lgK, src.lgK)
+			}
+
+			result, err := union.GetResult()
+			assert.NoError(t, err)
+			assert.Equal(t, lgK, result.GetLgK())
+			actual, err := result.bitMatrixOfSketch()
+			assert.NoError(t, err)
+			expected, err := newUpdatedSketch(t, lgK, end).bitMatrixOfSketch()
+			assert.NoError(t, err)
+			assert.Equal(t, expected, actual)
+		})
+	}
+}
+
 func getBitMatrix(t *testing.T, union CpcUnion) []uint64 {
 	err := union.checkUnionState()
 	assert.NoError(t, err)

@@ -23,6 +23,22 @@ var (
 	iconErrorConstant = math.Log(2.0)                  //0.693147180559945286
 	hipErrorConstant  = math.Sqrt(math.Log(2.0) / 2.0) //0.588705011257737332
 
+	iconLowSideData = []int{
+		//1,    2,    3,   kappa
+		//                 lgK numTrials
+		6037, 5720, 5328, // 4 1000000
+		6411, 6262, 5682, // 5 1000000
+		6724, 6403, 6127, // 6 1000000
+		6665, 6411, 6208, // 7 1000000
+		6959, 6525, 6427, // 8 1000000
+		6892, 6665, 6619, // 9 1000000
+		6792, 6752, 6690, // 10 1000000
+		6899, 6818, 6708, // 11 1000000
+		6871, 6845, 6812, // 12 1046369
+		6909, 6861, 6828, // 13 1043411
+		6919, 6897, 6842, // 14 1000297
+	}
+
 	iconHighSideData = []int{
 		//1,    2,    3,   kappa
 		//                 lgK numTrials
@@ -37,6 +53,22 @@ var (
 		6993, 7019, 7053, // 12 1046369
 		6953, 7001, 6983, // 13 1043411
 		6944, 6966, 7004, // 14 1000297
+	}
+
+	hipLowSideData = []int{
+		//1,    2,    3,   kappa
+		//                 lgK numTrials
+		5871, 5247, 4826, // 4 1000000
+		5877, 5403, 5070, // 5 1000000
+		5873, 5533, 5304, // 6 1000000
+		5878, 5632, 5464, // 7 1000000
+		5874, 5690, 5564, // 8 1000000
+		5880, 5745, 5619, // 9 1000000
+		5875, 5784, 5701, // 10 1000000
+		5866, 5789, 5742, // 11 1000000
+		5869, 5827, 5784, // 12 1046369
+		5876, 5860, 5827, // 13 1043411
+		5881, 5853, 5842, // 14 1000297
 	}
 
 	hipHighSideData = []int{
@@ -80,7 +112,7 @@ func iconConfidenceUB(lgK int, numCoupons uint64, kappa int) float64 {
 	}
 	x := iconErrorConstant
 	if lgK <= 14 {
-		x = float64(iconHighSideData[(3*(lgK-4))+(kappa-1)]) / 10000.0
+		x = float64(iconLowSideData[(3*(lgK-4))+(kappa-1)]) / 10000.0
 	}
 	rel := x / math.Sqrt(float64(uint64(1)<<lgK))
 	eps := float64(kappa) * rel
@@ -113,7 +145,7 @@ func hipConfidenceUB(lgK int, numCoupons uint64, hipEstAccum float64, kappa int)
 	}
 	x := hipErrorConstant
 	if lgK <= 14 {
-		x = float64(hipHighSideData[(3*(lgK-4))+(kappa-1)]) / 10000.0
+		x = float64(hipLowSideData[(3*(lgK-4))+(kappa-1)]) / 10000.0
 	}
 	rel := x / math.Sqrt(float64(uint64(1)<<lgK))
 	eps := float64(kappa) * rel

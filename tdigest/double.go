@@ -338,11 +338,12 @@ func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	// left tail
 	firstMean := d.centroids[0].mean
 	if value < firstMean {
-		if firstMean-d.min > 0 {
+		if firstMean > d.min {
 			if value == d.min {
 				return 0.5 / float64(d.centroidsWeight), nil
 			}
-			return (1.0 + (value-d.min)/(firstMean-d.min)*(float64(d.centroids[0].weight)/2.0-1.0)) / float64(d.centroidsWeight), nil
+			fraction := interpolationFraction(value, d.min, firstMean)
+			return (1.0 + fraction*(float64(d.centroids[0].weight)/2.0-1.0)) / float64(d.centroidsWeight), nil
 		}
 		return 0, nil // should never happen
 	}
@@ -350,11 +351,12 @@ func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	// right tail
 	lastMean := d.centroids[len(d.centroids)-1].mean
 	if value > lastMean {
-		if d.max-lastMean > 0 {
+		if d.max > lastMean {
 			if value == d.max {
 				return 1.0 - 0.5/float64(d.centroidsWeight), nil
 			}
-			return 1.0 - ((1.0 + (d.max-value)/(d.max-lastMean)*(float64(d.centroids[len(d.centroids)-1].weight)/2.0-1.0)) / float64(d.centroidsWeight)), nil
+			fraction := interpolationFraction(value, d.max, lastMean)
+			return 1.0 - ((1.0 + fraction*(float64(d.centroids[len(d.centroids)-1].weight)/2.0-1.0)) / float64(d.centroidsWeight)), nil
 		}
 		return 1, nil // should never happen
 	}
@@ -390,10 +392,20 @@ func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	weightDelta -= float64(d.centroids[lowerIdx].weight) / 2.0
 	weightDelta += float64(d.centroids[upperIdx].weight) / 2.0
 
-	if d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean > 0 {
-		return (weightBelow + weightDelta*(value-d.centroids[lowerIdx].mean)/(d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean)) / float64(d.centroidsWeight), nil
+	if d.centroids[upperIdx].mean > d.centroids[lowerIdx].mean {
+		fraction := interpolationFraction(value, d.centroids[lowerIdx].mean, d.centroids[upperIdx].mean)
+		return (weightBelow + weightDelta*fraction) / float64(d.centroidsWeight), nil
 	}
 	return (weightBelow + weightDelta/2.0) / float64(d.centroidsWeight), nil
+}
+
+func interpolationFraction(value, start, end float64) float64 {
+	span := end - start
+	if math.IsInf(span, 0) {
+		// Finite endpoints of opposite signs can overflow when subtracted.
+		return (value/2 - start/2) / (end/2 - start/2)
+	}
+	return (value - start) / span
 }
 
 // Quantile computes the approximate quantile value corresponding to the given normalized rank

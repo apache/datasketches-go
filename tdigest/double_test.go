@@ -455,6 +455,43 @@ func TestDouble_TotalWeight(t *testing.T) {
 }
 
 func TestDouble_Rank(t *testing.T) {
+	t.Run("Span exceeds float64 range", func(t *testing.T) {
+		sk, err := NewDouble(DefaultK)
+		assert.NoError(t, err)
+		assert.NoError(t, sk.Update(-math.MaxFloat64))
+		assert.NoError(t, sk.Update(math.MaxFloat64))
+
+		rank, err := sk.Rank(0)
+		assert.NoError(t, err)
+		assert.Equal(t, 0.5, rank)
+
+		rank, err = sk.Rank(math.MaxFloat64 / 2)
+		assert.NoError(t, err)
+		assert.Equal(t, 0.625, rank)
+	})
+
+	t.Run("Right tail spans opposite signs", func(t *testing.T) {
+		sk, err := newDoubleFromInternalStates(false, DefaultK, -math.MaxFloat64, math.MaxFloat64,
+			[]doublePrecisionCentroid{{mean: -math.MaxFloat64, weight: 4}, {mean: -math.MaxFloat64 / 2, weight: 4}},
+			8, nil)
+		assert.NoError(t, err)
+
+		rank, err := sk.Rank(math.MaxFloat64 / 4)
+		assert.NoError(t, err)
+		assert.Equal(t, 0.8125, rank)
+	})
+
+	t.Run("Weighted distance exceeds float64 range", func(t *testing.T) {
+		sk, err := newDoubleFromInternalStates(false, DefaultK, 0, math.MaxFloat64,
+			[]doublePrecisionCentroid{{mean: 0, weight: 4}, {mean: math.MaxFloat64, weight: 4}},
+			8, nil)
+		assert.NoError(t, err)
+
+		rank, err := sk.Rank(math.MaxFloat64 / 2)
+		assert.NoError(t, err)
+		assert.Equal(t, 0.5, rank)
+	})
+
 	t.Run("Empty", func(t *testing.T) {
 		sk, err := NewDouble(DefaultK)
 		assert.NoError(t, err)

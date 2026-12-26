@@ -60,6 +60,10 @@ func (u *CpcUnion) GetFamilyId() int {
 }
 
 func (u *CpcUnion) Update(source *CpcSketch) error {
+	if source == nil { // No op.
+		return nil
+	}
+
 	if err := checkSeeds(u.seed, source.seed); err != nil {
 		return err
 	}

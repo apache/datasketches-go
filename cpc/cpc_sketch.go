@@ -105,6 +105,11 @@ func NewCpcSketchFromSliceWithDefault(bytes []byte) (*CpcSketch, error) {
 	return NewCpcSketchFromSlice(bytes, internal.DEFAULT_UPDATE_SEED)
 }
 
+// IsEmpty returns true if the sketch is empty, otherwise false.
+func (c *CpcSketch) IsEmpty() bool {
+	return c.numCoupons == 0
+}
+
 func (c *CpcSketch) GetEstimate() float64 {
 	if c.mergeFlag {
 		return iconEstimate(c.lgK, c.numCoupons)

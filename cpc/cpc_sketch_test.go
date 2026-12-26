@@ -153,6 +153,15 @@ func TestCPCCheckCopyWithWindow(t *testing.T) {
 	assert.True(t, specialEquals(sk2, sk, false, false))
 }
 
+func TestCPCIsEmpty(t *testing.T) {
+	sketch, err := NewCpcSketchWithDefault(11)
+	assert.NoError(t, err)
+	assert.True(t, sketch.IsEmpty())
+
+	assert.NoError(t, sketch.UpdateInt64(1))
+	assert.False(t, sketch.IsEmpty())
+}
+
 // TestCPCCheckFamily verifies that GetFamily returns the CPC family enum.
 func TestCPCCheckFamily(t *testing.T) {
 	sk, err := NewCpcSketch(10, internal.DEFAULT_UPDATE_SEED)

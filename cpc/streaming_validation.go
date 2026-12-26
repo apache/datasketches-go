@@ -97,7 +97,7 @@ func (sv *StreamingValidation) doTrialsAtLgKAtN(lgK int, n int64) {
 	matrix := NewBitMatrixWithSeed(lgK, internal.DEFAULT_UPDATE_SEED)
 
 	for t := 0; t < sv.trials; t++ {
-		sketch.reset()
+		sketch.Reset()
 		matrix.Reset()
 
 		for i := int64(0); i < n; i++ {

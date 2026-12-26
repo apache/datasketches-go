@@ -192,11 +192,28 @@ func TestCPCCheckRowColUpdate(t *testing.T) {
 	assert.Equal(t, CpcFlavorSparse, sk.getFlavor())
 }
 
+func TestCPCReset(t *testing.T) {
+	const seed = uint64(123)
+	sketch, err := NewCpcSketch(11, seed)
+	assert.NoError(t, err)
+	fresh, err := NewCpcSketch(11, seed)
+	assert.NoError(t, err)
+	for i := 0; i < 100000; i++ {
+		assert.NoError(t, sketch.UpdateInt64(int64(i)))
+	}
+	assert.NotZero(t, sketch.fiCol)
+	sketch.mergeFlag = true
+
+	sketch.Reset()
+	sketch.scratch = fresh.scratch
+	assert.Equal(t, fresh, sketch)
+}
+
 // TestCPCCheckGetMaxSize verifies the maximum serialized size calculations.
 func TestCPCCheckGetMaxSize(t *testing.T) {
-	size4, err := getMaxSerializedBytes(4)
+	size4, err := ComputeMaxSerializedBytes(4)
 	assert.NoError(t, err)
-	size26, err := getMaxSerializedBytes(26)
+	size26, err := ComputeMaxSerializedBytes(26)
 	assert.NoError(t, err)
 	assert.Equal(t, 24+40, size4)
 

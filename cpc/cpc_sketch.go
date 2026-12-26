@@ -391,7 +391,8 @@ func (c *CpcSketch) promoteSparseToWindowed() error {
 	return nil
 }
 
-func (c *CpcSketch) reset() {
+// Reset resets the sketch to the initial empty state, keeping its lgK and seed.
+func (c *CpcSketch) Reset() {
 	c.numCoupons = 0
 	c.mergeFlag = false
 	c.fiCol = 0
@@ -599,9 +600,9 @@ func (c *CpcSketch) String() string {
 	return str
 }
 
-// getMaxSerializedBytes returns the estimated maximum serialized size of a sketch
+// ComputeMaxSerializedBytes returns the estimated maximum serialized size of a sketch
 // given lgK.
-func getMaxSerializedBytes(lgK int) (int, error) {
+func ComputeMaxSerializedBytes(lgK int) (int, error) {
 	// Verify that lgK is within valid bounds.
 	if err := checkLgK(lgK); err != nil {
 		return 0, err

@@ -20,6 +20,7 @@ package cpc
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"testing"
@@ -199,6 +200,30 @@ func TestDeserializeCorrupt(t *testing.T) {
 		binary.LittleEndian.PutUint32(image[hiFieldOffset[CpcFormatPinnedSlidingHip][hiFieldNumSV]:], numCoupons+1)
 		_, err := NewCpcSketchFromSliceWithDefault(image)
 		assert.ErrorContains(t, err, "exceeds numCoupons")
+	})
+
+	t.Run("numSV exceeds the SV stream", func(t *testing.T) {
+		image := toCompactSlice(t, newUpdatedSketch(t, 11, 100))
+		assert.Equal(t, CpcFormatSparseHybridHip, getFormat(image))
+		offset := hiFieldOffset[CpcFormatSparseHybridHip][hiFieldNumCoupons]
+		binary.LittleEndian.PutUint32(image[offset:], uint32(32*getSvLengthInts(image)+1))
+		_, err := NewCpcSketchFromSliceWithDefault(image)
+		assert.ErrorContains(t, err, "exceeds the capacity of svLengthInts")
+	})
+
+	t.Run("Stream length exceeds the image", func(t *testing.T) {
+		image := toCompactSlice(t, newUpdatedSketch(t, 11, 2000))
+		assert.Equal(t, CpcFormatPinnedSlidingHip, getFormat(image))
+		for _, field := range []int{hiFieldSVLengthInts, hiFieldWLengthInts} {
+			offset := hiFieldOffset[CpcFormatPinnedSlidingHip][field]
+			length := binary.LittleEndian.Uint32(image[offset:])
+			for _, corruptLength := range []uint32{length + 1, math.MaxUint32} {
+				corrupt := slices.Clone(image)
+				binary.LittleEndian.PutUint32(corrupt[offset:], corruptLength)
+				_, err := NewCpcSketchFromSliceWithDefault(corrupt)
+				assert.ErrorContains(t, err, "insufficient Image Bytes")
+			}
+		}
 	})
 
 	t.Run("Row out of range", func(t *testing.T) {

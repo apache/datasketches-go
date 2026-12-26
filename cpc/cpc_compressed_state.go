@@ -645,7 +645,7 @@ func importFromMemory(bytes []byte) (*CpcCompressedState, error) {
 	default:
 		return nil, fmt.Errorf("unknown format: %d", format)
 	}
-	if err := checkNumCoupons(lgK, state.NumCoupons, state.NumCsv); err != nil {
+	if err := checkNumCoupons(lgK, state.NumCoupons, state.NumCsv, state.CsvLengthInts); err != nil {
 		return nil, err
 	}
 	return state, nil

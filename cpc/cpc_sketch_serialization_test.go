@@ -144,6 +144,24 @@ func TestDeserializeSeedMismatch(t *testing.T) {
 	assert.Equal(t, sketch.GetEstimate(), restored.GetEstimate())
 }
 
+func TestValidate(t *testing.T) {
+	for _, n := range []int{0, 100, 500, 2000, 100000} {
+		image := toCompactSlice(t, newUpdatedSketch(t, 11, n))
+		restored, err := NewCpcSketchFromSliceWithDefault(image)
+		assert.NoError(t, err)
+		assert.NoError(t, restored.Validate(), "n=%d", n)
+	}
+
+	image := toCompactSlice(t, newUpdatedSketch(t, 11, 2000))
+	assert.Equal(t, CpcFormatPinnedSlidingHip, getFormat(image))
+	offset := hiFieldOffset[CpcFormatPinnedSlidingHip][hiFieldNumCoupons]
+	numCoupons := binary.LittleEndian.Uint32(image[offset:])
+	binary.LittleEndian.PutUint32(image[offset:], numCoupons+1)
+	corrupt, err := NewCpcSketchFromSliceWithDefault(image)
+	assert.NoError(t, err)
+	assert.ErrorContains(t, corrupt.Validate(), "possible corruption")
+}
+
 func TestDeserializeCorrupt(t *testing.T) {
 	t.Run("Truncated preamble", func(t *testing.T) {
 		image := toCompactSlice(t, newUpdatedSketch(t, 10, 100))

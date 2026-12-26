@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"strings"
 	"unsafe"
 
 	"github.com/twmb/murmur3"
@@ -594,10 +595,50 @@ func (c *CpcSketch) Copy() (*CpcSketch, error) {
 	return copySketch, nil
 }
 
+// Validate returns an error if the number of coupons stored in the sketch does not match its
+// coupon count. This is a troubleshooting tool for deserialized sketches: it detects some forms of
+// corruption that deserialization does not. It takes O(k) time and memory.
+func (c *CpcSketch) Validate() error {
+	matrix, err := c.bitMatrixOfSketch()
+	if err != nil {
+		return err
+	}
+	if count := countBitsSetInMatrix(matrix); count != c.numCoupons {
+		return fmt.Errorf("possible corruption: sketch holds %d coupons, but numCoupons is %d", count, c.numCoupons)
+	}
+	return nil
+}
+
+// String returns a human-readable summary of this sketch.
 func (c *CpcSketch) String() string {
-	mem, _ := c.ToCompactSlice()
-	str, _ := CpcSketchToString(mem, false)
-	return str
+	seedHash, _ := internal.ComputeSeedHash(int64(c.seed))
+	errConst := hipErrorConstant
+	if c.mergeFlag {
+		errConst = iconErrorConstant
+	}
+	numPairs := 0
+	if c.pairTable != nil {
+		numPairs = c.pairTable.numPairs
+	}
+
+	var sb strings.Builder
+	sb.WriteString("### CPC sketch summary:\n")
+	fmt.Fprintf(&sb, "  Flavor         : %s\n", c.getFlavor())
+	fmt.Fprintf(&sb, "  LgK            : %d\n", c.lgK)
+	fmt.Fprintf(&sb, "  Merge Flag     : %t\n", c.mergeFlag)
+	fmt.Fprintf(&sb, "  Error Const    : %g\n", errConst)
+	fmt.Fprintf(&sb, "  RSE            : %g\n", errConst/math.Sqrt(float64(int64(1)<<c.lgK)))
+	fmt.Fprintf(&sb, "  Seed Hash      : %x | %d\n", uint16(seedHash), uint16(seedHash))
+	fmt.Fprintf(&sb, "  Num Coupons    : %d\n", c.numCoupons)
+	fmt.Fprintf(&sb, "  Num Pairs (SV) : %d\n", numPairs)
+	fmt.Fprintf(&sb, "  First Inter Col: %d\n", c.fiCol)
+	fmt.Fprintf(&sb, "  Valid Window   : %t\n", c.slidingWindow != nil)
+	fmt.Fprintf(&sb, "  Valid PairTable: %t\n", c.pairTable != nil)
+	fmt.Fprintf(&sb, "  Window Offset  : %d\n", c.windowOffset)
+	fmt.Fprintf(&sb, "  KxP            : %g\n", c.kxp)
+	fmt.Fprintf(&sb, "  HIP Accum      : %g\n", c.hipEstAccum)
+	sb.WriteString("### End CPC sketch summary\n")
+	return sb.String()
 }
 
 // ComputeMaxSerializedBytes returns the estimated maximum serialized size of a sketch

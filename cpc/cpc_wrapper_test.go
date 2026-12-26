@@ -99,6 +99,32 @@ func TestCpcWrapper_Check(t *testing.T) {
 	assert.Equal(t, internal.FamilyEnum.CPC.Id, mergedSk.GetFamily())
 }
 
+func TestCpcWrapper_Empty(t *testing.T) {
+	sketch, err := NewCpcSketchWithDefault(11)
+	assert.NoError(t, err)
+	union, err := NewCpcUnionSketchWithDefault(11)
+	assert.NoError(t, err)
+	merged, err := union.GetResult()
+	assert.NoError(t, err)
+
+	for format, sk := range map[CpcFormat]*CpcSketch{
+		CpcFormatEmptyHip:    sketch,
+		CpcFormatEmptyMerged: merged,
+	} {
+		t.Run(format.String(), func(t *testing.T) {
+			image, err := sk.ToCompactSlice()
+			assert.NoError(t, err)
+			assert.Equal(t, format, getFormat(image))
+			wrapper, err := NewCpcWrapperFromBytes(image)
+			assert.NoError(t, err)
+
+			assert.Zero(t, wrapper.GetEstimate())
+			assert.Zero(t, wrapper.GetLowerBound(2))
+			assert.Zero(t, wrapper.GetUpperBound(2))
+		})
+	}
+}
+
 // It corrupts a CPC sketch’s byte array to fail the "isCompressed" check.
 func TestCpcWrapper_CheckIsCompressed(t *testing.T) {
 	sk, err := NewCpcSketch(10, internal.DEFAULT_UPDATE_SEED)

@@ -41,10 +41,18 @@ func NewCpcWrapperFromBytes(byteArray []byte) (*CpcWrapper, error) {
 	return &CpcWrapper{mem: byteArray}, nil
 }
 
+func (cw *CpcWrapper) isEmpty() bool {
+	format := getFormat(cw.mem)
+	return format == CpcFormatEmptyMerged || format == CpcFormatEmptyHip
+}
+
 // GetEstimate returns the best estimate of the cardinality of the wrapped sketch.
 // If the sketch is in HIP mode, we return the HIP accumulator; otherwise we
 // return the ICON estimate.
 func (cw *CpcWrapper) GetEstimate() float64 {
+	if cw.isEmpty() {
+		return 0
+	}
 	if !hasHip(cw.mem) {
 		return iconEstimate(getLgK(cw.mem), getNumCoupons(cw.mem))
 	}
@@ -59,6 +67,9 @@ func (cw *CpcWrapper) GetLgK() int {
 // GetLowerBound returns the lower bound of the confidence interval given kappa
 // (the number of standard deviations from the mean).
 func (cw *CpcWrapper) GetLowerBound(kappa int) float64 {
+	if cw.isEmpty() {
+		return 0
+	}
 	if !hasHip(cw.mem) {
 		return iconConfidenceLB(getLgK(cw.mem), getNumCoupons(cw.mem), kappa)
 	}
@@ -68,6 +79,9 @@ func (cw *CpcWrapper) GetLowerBound(kappa int) float64 {
 // GetUpperBound returns the upper bound of the confidence interval given kappa
 // (the number of standard deviations from the mean).
 func (cw *CpcWrapper) GetUpperBound(kappa int) float64 {
+	if cw.isEmpty() {
+		return 0
+	}
 	if !hasHip(cw.mem) {
 		return iconConfidenceUB(getLgK(cw.mem), getNumCoupons(cw.mem), kappa)
 	}

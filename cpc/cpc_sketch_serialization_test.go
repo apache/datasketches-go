@@ -126,6 +126,23 @@ func reencodePairs(t *testing.T, sketch *CpcSketch, mutate func(pairs []int, k i
 	return image
 }
 
+func TestDeserializeSeedMismatch(t *testing.T) {
+	const seed = uint64(123)
+	sketch, err := NewCpcSketch(11, seed)
+	assert.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		assert.NoError(t, sketch.UpdateUint64(uint64(i)))
+	}
+	image := toCompactSlice(t, sketch)
+
+	_, err = NewCpcSketchFromSliceWithDefault(image)
+	assert.ErrorContains(t, err, "seed hash mismatch")
+
+	restored, err := NewCpcSketchFromSlice(image, seed)
+	assert.NoError(t, err)
+	assert.Equal(t, sketch.GetEstimate(), restored.GetEstimate())
+}
+
 func TestDeserializeCorrupt(t *testing.T) {
 	t.Run("Truncated preamble", func(t *testing.T) {
 		image := toCompactSlice(t, newUpdatedSketch(t, 10, 100))

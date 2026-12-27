@@ -245,13 +245,54 @@ func Test_CountMinSketch(t *testing.T) {
 			assert.NoError(t, err)
 		}
 
-		for _, d := range data {
+		for i, d := range data {
 			est := cms.GetEstimateUint64(d)
 			upp := cms.GetUpperBoundUint64(d)
 			low := cms.GetLowerBoundUint64(d)
-			assert.LessOrEqual(t, est, upp)
-			assert.GreaterOrEqual(t, est, low)
+			assert.Equal(t, est, upp)
+			assert.GreaterOrEqual(t, est, frequencies[i])
+			assert.LessOrEqual(t, low, est)
 		}
+	})
+
+	t.Run("CM bounds under collisions", func(t *testing.T) {
+		const numKeys = 10_000
+		cms, err := NewCountMinSketchWithDefaultSeed(5, 128)
+		assert.NoError(t, err)
+		frequency := func(key uint64) int64 {
+			if key%1_000 == 0 {
+				return 1_000
+			}
+			return 1
+		}
+		for key := range uint64(numKeys) {
+			assert.NoError(t, cms.UpdateUint64(key, frequency(key)))
+		}
+
+		misses := 0
+		for key := range uint64(numKeys) {
+			freq := frequency(key)
+			estimate := cms.GetEstimateUint64(key)
+			lower := cms.GetLowerBoundUint64(key)
+			assert.GreaterOrEqual(t, estimate, freq)
+			assert.GreaterOrEqual(t, lower, int64(0))
+			assert.Equal(t, estimate, cms.GetUpperBoundUint64(key))
+			if freq == 1_000 {
+				assert.GreaterOrEqual(t, lower, int64(500))
+			}
+			if lower > freq {
+				misses++
+			}
+		}
+		assert.LessOrEqual(t, float64(misses), float64(numKeys)*math.Exp(-5.0))
+
+		negative, err := NewCountMinSketchWithDefaultSeed(5, 128)
+		assert.NoError(t, err)
+		item := []byte("x")
+		assert.NoError(t, negative.Update(item, -10))
+		assert.Equal(t, int64(-10), negative.GetEstimate(item))
+		assert.Equal(t, int64(-10), negative.GetLowerBound(item))
+		assert.Equal(t, int64(-10), negative.GetUpperBound(item))
 	})
 
 	t.Run("CM merge - reject", func(t *testing.T) {
@@ -317,8 +358,9 @@ func Test_CountMinSketch(t *testing.T) {
 		assert.Equal(t, cms.GetTotalWeight(), 2*otherCms.GetTotalWeight())
 
 		for _, d := range data {
-			assert.LessOrEqual(t, cms.GetEstimateUint64(d), cms.GetUpperBoundUint64(d))
-			assert.LessOrEqual(t, cms.GetEstimateUint64(d), int64(2))
+			assert.GreaterOrEqual(t, cms.GetEstimateUint64(d), int64(2))
+			assert.Equal(t, cms.GetEstimateUint64(d), cms.GetUpperBoundUint64(d))
+			assert.LessOrEqual(t, cms.GetLowerBoundUint64(d), int64(2))
 		}
 	})
 
@@ -635,9 +677,13 @@ func TestCountMinSketchV2(t *testing.T) {
 		assert.NoError(t, c.UpdateString("", 5))
 		assert.True(t, c.isEmpty())
 
-		// Checked on a non-empty sketch, where the upper bound of a real item is above 0.
+		// Checked on a non-empty sketch, where the bounds of a real item are nonzero.
 		assert.NoError(t, c.UpdateString("x", 100))
-		for _, item := range [][]byte{nil, {}} {
+		assert.Equal(t, int64(100), c.GetUpperBound([]byte("x")))
+		lower := c.GetLowerBound([]byte("x"))
+		assert.Greater(t, lower, int64(0))
+		assert.Less(t, lower, int64(100))
+		for _, item := range [][]byte{nil, {}, []byte("missing")} {
 			assert.Equal(t, int64(0), c.GetEstimate(item))
 			assert.Equal(t, int64(0), c.GetLowerBound(item))
 			assert.Equal(t, int64(0), c.GetUpperBound(item))

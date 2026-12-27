@@ -177,6 +177,55 @@ func Test_CountMinSketch(t *testing.T) {
 		}
 	})
 
+	t.Run("CM bucket suggestion is accepted by the constructor", func(t *testing.T) {
+		testCases := []struct {
+			relativeError float64
+			numBuckets    int32
+		}{
+			{math.Inf(1), 3},
+			{math.MaxFloat64, 3},
+			{2.0, 3},
+			{math.E / 2, 3}, // needs exactly 2 buckets
+			{1.0, 3},
+			{0.9, 4},
+			{0.01, 272},
+			{1e-5, 271829},
+		}
+		for _, tc := range testCases {
+			numBuckets, err := SuggestNumBuckets(tc.relativeError)
+			assert.NoError(t, err, "relative error %v", tc.relativeError)
+			assert.Equal(t, tc.numBuckets, numBuckets, "relative error %v", tc.relativeError)
+
+			cms, err := NewCountMinSketch(1, numBuckets, seed)
+			if assert.NoError(t, err, "relative error %v", tc.relativeError) {
+				assert.LessOrEqual(t, cms.GetRelativeError(), tc.relativeError)
+			}
+		}
+
+		// 2^30 - 1 is the most buckets the constructor accepts. That sketch takes 8 GiB, so it is not created here.
+		numBuckets, err := SuggestNumBuckets(math.E / (1<<30 - 1.5))
+		assert.NoError(t, err)
+		assert.Equal(t, int32(1<<30-1), numBuckets)
+
+		_, err = NewCountMinSketch(1, 1<<30, seed)
+		assert.ErrorContains(t, err, "exceeds 2^30 elements")
+		for _, relativeError := range []float64{math.E / (1 << 30), 1e-9, 1e-12, math.SmallestNonzeroFloat64} {
+			numBuckets, err = SuggestNumBuckets(relativeError)
+			assert.ErrorContains(t, err, "relative error is too small", "relative error %v", relativeError)
+			assert.Equal(t, int32(0), numBuckets)
+		}
+	})
+
+	t.Run("CM parameter suggestion rejects NaN", func(t *testing.T) {
+		numBuckets, err := SuggestNumBuckets(math.NaN())
+		assert.ErrorContains(t, err, "relative error must be greater than 0.0")
+		assert.Equal(t, int32(0), numBuckets)
+
+		numHashes, err := SuggestNumHashes(math.NaN())
+		assert.ErrorContains(t, err, "confidence must be between 0 and 1.0")
+		assert.Equal(t, uint8(0), numHashes)
+	})
+
 	t.Run("CM one update: uint64_t", func(t *testing.T) {
 		numHashes := uint8(3)
 		numBuckets := int32(5)

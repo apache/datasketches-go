@@ -25,15 +25,24 @@ import (
 	"github.com/apache/datasketches-go/internal"
 )
 
+// SuggestNumBuckets returns the number of buckets needed for the given relative error, and at least the 3 buckets that
+// NewCountMinSketch requires. It returns an error if relativeError is not greater than 0, or is so small that no sketch
+// could hold the buckets it needs.
 func SuggestNumBuckets(relativeError float64) (int32, error) {
-	if relativeError <= 0 {
+	if math.IsNaN(relativeError) || relativeError <= 0 {
 		return 0, errors.New("relative error must be greater than 0.0")
 	}
-	return int32(math.Ceil(math.Exp(1.0) / relativeError)), nil
+	numBuckets := max(minNumBuckets, math.Ceil(math.Exp(1.0)/relativeError))
+	if numBuckets >= maxNumElements {
+		return 0, fmt.Errorf("relative error is too small, it needs a sketch that exceeds 2^30 elements: %g", relativeError)
+	}
+	return int32(numBuckets), nil
 }
 
+// SuggestNumHashes returns the number of hashes needed for the given confidence, from 1 to 127. It returns an error if
+// confidence is not between 0 and 1.0 (inclusive).
 func SuggestNumHashes(confidence float64) (uint8, error) {
-	if confidence < 0 || confidence > 1.0 {
+	if math.IsNaN(confidence) || confidence < 0 || confidence > 1.0 {
 		return 0, errors.New("confidence must be between 0 and 1.0 (inclusive)")
 	}
 	return uint8(max(1.0, min(math.Ceil(math.Log(1.0/(1.0-confidence))), maxNumHashes))), nil
@@ -63,3 +72,9 @@ const (
 
 // maxNumHashes limits version 2 sketches
 const maxNumHashes = 127
+
+// minNumBuckets is the smallest number of buckets that keeps the relative error below 1.0
+const minNumBuckets = 3
+
+// maxNumElements is the exclusive limit on numBuckets * numHashes
+const maxNumElements = 1 << 30

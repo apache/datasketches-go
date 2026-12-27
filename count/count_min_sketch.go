@@ -58,7 +58,7 @@ func NewCountMinSketch(numHashes uint8, numBuckets int32, seed int64) (*CountMin
 }
 
 func newCountMinSketch(numHashes uint8, numBuckets int32, seed int64, serialVersion uint8) (*CountMinSketch, error) {
-	if numBuckets < 3 {
+	if numBuckets < minNumBuckets {
 		return nil, errors.New("using fewer than 3 buckets incurs relative error greater than 1.0")
 	}
 
@@ -70,7 +70,7 @@ func newCountMinSketch(numHashes uint8, numBuckets int32, seed int64, serialVers
 		return nil, fmt.Errorf("number of hashes must be at most %d: %d", maxNumHashes, numHashes)
 	}
 
-	if int64(numBuckets)*int64(numHashes) >= 1<<30 {
+	if int64(numBuckets)*int64(numHashes) >= maxNumElements {
 		return nil, errors.New("these parameters generate a sketch that exceeds 2^30 elements")
 	}
 

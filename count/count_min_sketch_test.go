@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -413,6 +414,23 @@ func Test_CountMinSketch(t *testing.T) {
 		}
 	})
 
+	t.Run("CM merge with an empty sketch", func(t *testing.T) {
+		c, err := NewCountMinSketch(3, 5, seed)
+		assert.NoError(t, err)
+		assert.NoError(t, c.UpdateUint64(1, 7))
+		image := serialize(t, c)
+
+		empty, err := NewCountMinSketch(3, 5, seed)
+		assert.NoError(t, err)
+		assert.NoError(t, c.Merge(empty))
+		assert.Equal(t, image, serialize(t, c))
+
+		assert.NoError(t, empty.Merge(c))
+		assert.Equal(t, image, serialize(t, empty))
+		assert.NoError(t, empty.UpdateUint64(1, 1))
+		assert.Equal(t, image, serialize(t, c))
+	})
+
 	t.Run("CM serialize-deserialize", func(t *testing.T) {
 		numHashes := uint8(3)
 		numBuckets := int32(5)
@@ -462,6 +480,35 @@ func Test_CountMinSketch(t *testing.T) {
 			assert.ErrorContains(t, err, "bytes expected", "trim %d", trim)
 			assert.Nil(t, d)
 		}
+	})
+
+	t.Run("CM deserialize rejects a short image before allocating the table", func(t *testing.T) {
+		c, err := NewCountMinSketch(3, 5, seed)
+		assert.NoError(t, err)
+		assert.NoError(t, c.UpdateUint64(1, 1))
+		var b bytes.Buffer
+		assert.NoError(t, c.Serialize(&b))
+		data := b.Bytes()
+		binary.LittleEndian.PutUint32(data[8:], 1<<20)
+
+		allocated := allocatedBytes(func() {
+			d, err := NewCountMinSketchFromSlice(data, seed)
+			assert.ErrorContains(t, err, "bytes expected")
+			assert.Nil(t, d)
+		})
+		assert.Less(t, allocated, uint64(1<<20))
+	})
+
+	t.Run("CM empty sketch does not allocate the table", func(t *testing.T) {
+		allocated := allocatedBytes(func() {
+			c, err := NewCountMinSketch(3, 1<<20, seed)
+			assert.NoError(t, err)
+			d, err := NewCountMinSketchFromSlice(serialize(t, c), seed)
+			assert.NoError(t, err)
+			assert.NoError(t, c.Merge(d))
+			assert.Equal(t, int64(0), c.GetEstimateUint64(1))
+		})
+		assert.Less(t, allocated, uint64(1<<20))
 	})
 
 	t.Run("CM deserialize ignores trailing bytes", func(t *testing.T) {
@@ -756,6 +803,14 @@ func serialize(t *testing.T, c *CountMinSketch) []byte {
 	var b bytes.Buffer
 	assert.NoError(t, c.Serialize(&b))
 	return b.Bytes()
+}
+
+func allocatedBytes(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 func mustHex(t *testing.T, s string) []byte {

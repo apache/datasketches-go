@@ -207,11 +207,12 @@ func (c *CountMinSketch) GetEstimateString(item string) int64 {
 	return c.GetEstimate([]byte(item))
 }
 
+// GetUpperBound returns the estimate for item. When every item has a nonnegative
+// net frequency, collisions can only raise bucket counters, so the estimate is
+// a deterministic upper bound on the true frequency. If any item has a negative
+// net frequency, no upper bound is guaranteed.
 func (c *CountMinSketch) GetUpperBound(item []byte) int64 {
-	if len(item) == 0 {
-		return 0
-	}
-	return c.GetEstimate(item) + int64(c.GetRelativeError()*float64(c.GetTotalWeight()))
+	return c.GetEstimate(item)
 }
 
 func (c *CountMinSketch) GetUpperBoundUint64(item uint64) int64 {
@@ -220,8 +221,22 @@ func (c *CountMinSketch) GetUpperBoundUint64(item uint64) int64 {
 	return c.GetUpperBound(b)
 }
 
+// GetLowerBound returns the estimate for item minus
+// int64(GetRelativeError() * float64(GetTotalWeight())), clamped at zero.
+// When every item has a nonnegative net frequency, this lower bound holds
+// for a given item with probability at least 1 - e^(-numHashes).
+// Negative estimates are returned unchanged. If any item has a negative net
+// frequency, no confidence bound is guaranteed.
 func (c *CountMinSketch) GetLowerBound(item []byte) int64 {
-	return c.GetEstimate(item)
+	estimate := c.GetEstimate(item)
+	if estimate <= 0 || c.totalWeight <= 0 {
+		return estimate
+	}
+	errorAllowance := int64(c.GetRelativeError() * float64(c.GetTotalWeight()))
+	if estimate > errorAllowance {
+		return estimate - errorAllowance
+	}
+	return 0
 }
 
 func (c *CountMinSketch) GetLowerBoundUint64(item uint64) int64 {

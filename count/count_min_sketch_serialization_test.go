@@ -119,7 +119,7 @@ func checkV2Snapshots(t *testing.T, dir, language string) {
 			assert.Equal(t, uint8(SerialVersion2), sketch.serialVersion)
 			assert.Equal(t, uint8(v2CaseNumHashes), sketch.GetNumHashes())
 			assert.Equal(t, int32(v2CaseNumBuckets), sketch.GetNumBuckets())
-			assert.Equal(t, c.n == 0, sketch.isEmpty())
+			assert.Equal(t, c.n == 0, sketch.IsEmpty())
 			n := int64(c.n)
 			assert.Equal(t, n*(n+1)/2+n, sketch.GetTotalWeight())
 			for i := range c.n {

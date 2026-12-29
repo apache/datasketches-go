@@ -666,6 +666,27 @@ func TestDouble_Rank(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, 1.0, rank)
 	})
+
+	t.Run("Equal Means With Different Weights", func(t *testing.T) {
+		tests := []struct {
+			centroids []doublePrecisionCentroid
+			weight    uint64
+			want      float64
+		}{
+			{[]doublePrecisionCentroid{{5, 1000}, {5, 1}}, 1001, 0.5},
+			{[]doublePrecisionCentroid{{5, 1}, {5, 1000}}, 1001, 0.5},
+			{[]doublePrecisionCentroid{{0, 3}, {5, 900}, {5, 100}, {5, 1}, {10, 10}}, 1014, 503.5 / 1014},
+		}
+		for _, tt := range tests {
+			sk, err := newDoubleFromInternalStates(false, DefaultK, tt.centroids[0].mean,
+				tt.centroids[len(tt.centroids)-1].mean, tt.centroids, tt.weight, nil)
+			assert.NoError(t, err)
+
+			rank, err := sk.Rank(5)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, rank)
+		}
+	})
 }
 
 func TestDouble_Quantile(t *testing.T) {

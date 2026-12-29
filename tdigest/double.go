@@ -393,7 +393,10 @@ func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	if d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean > 0 {
 		return (weightBelow + weightDelta*(value-d.centroids[lowerIdx].mean)/(d.centroids[upperIdx].mean-d.centroids[lowerIdx].mean)) / float64(d.centroidsWeight), nil
 	}
-	return (weightBelow + weightDelta/2.0) / float64(d.centroidsWeight), nil
+	// Every centroid in [lowerIdx, upperIdx] has this mean: take the middle of their total weight.
+	lowerHalf := float64(d.centroids[lowerIdx].weight) / 2.0
+	tiedWeight := weightDelta + lowerHalf + float64(d.centroids[upperIdx].weight)/2.0
+	return (weightBelow - lowerHalf + tiedWeight/2.0) / float64(d.centroidsWeight), nil
 }
 
 // Quantile computes the approximate quantile value corresponding to the given normalized rank

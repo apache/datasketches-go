@@ -44,7 +44,7 @@ type CountMinSketch struct {
 	numBuckets    int32 // counter array size for each of the hashing function
 	numHashes     uint8 // number of hashing functions
 	serialVersion uint8
-	sketchSlice   []int64
+	sketchSlice   []int64 // nil until the first update or merge
 	seed          int64
 	totalWeight   int64
 	hashSeeds     []uint64
@@ -89,14 +89,10 @@ func newCountMinSketch(numHashes uint8, numBuckets int32, seed int64, serialVers
 		}
 	}
 
-	sketchSize := int(numBuckets) * int(numHashes)
-	sketchSlice := make([]int64, sketchSize)
-
 	return &CountMinSketch{
 		numBuckets:    numBuckets,
 		numHashes:     numHashes,
 		serialVersion: serialVersion,
-		sketchSlice:   sketchSlice,
 		seed:          seed,
 		hashSeeds:     hashSeeds,
 	}, nil
@@ -139,6 +135,12 @@ func (c *CountMinSketch) isEmpty() bool {
 	return c.totalWeight == 0
 }
 
+func (c *CountMinSketch) ensureTable() {
+	if c.sketchSlice == nil {
+		c.sketchSlice = make([]int64, int(c.numBuckets)*int(c.numHashes))
+	}
+}
+
 func (c *CountMinSketch) hashLocation(item []byte, i int, seed uint64) int64 {
 	var bucketIndex uint64
 	if c.serialVersion == SerialVersion1 {
@@ -156,6 +158,7 @@ func (c *CountMinSketch) Update(item []byte, weight int64) error {
 		return nil
 	}
 
+	c.ensureTable()
 	if weight < 0 {
 		c.totalWeight += -weight
 	} else {
@@ -183,13 +186,14 @@ func (c *CountMinSketch) UpdateString(item string, weight int64) error {
 }
 
 func (c *CountMinSketch) GetEstimate(item []byte) int64 {
-	if len(item) == 0 {
+	table := c.sketchSlice
+	if len(item) == 0 || table == nil {
 		return 0
 	}
 
 	estimate := int64(math.MaxInt64)
 	for i, s := range c.hashSeeds {
-		estimate = min(estimate, c.sketchSlice[c.hashLocation(item, i, s)])
+		estimate = min(estimate, table[c.hashLocation(item, i, s)])
 	}
 	return estimate
 }
@@ -263,6 +267,11 @@ func (c *CountMinSketch) Merge(otherSketch *CountMinSketch) error {
 			c.serialVersion, otherSketch.serialVersion)
 	}
 
+	if otherSketch.sketchSlice == nil {
+		return nil
+	}
+
+	c.ensureTable()
 	for i := range c.sketchSlice {
 		c.sketchSlice[i] += otherSketch.sketchSlice[i]
 	}
@@ -412,10 +421,11 @@ func NewCountMinSketchFromSlice(b []byte, seed int64) (*CountMinSketch, error) {
 	}
 
 	// preamble (already read) + total weight + table
-	expectedBytes := PreambleLongsShort*8 + 8*(1+len(cms.sketchSlice))
-	if len(b) < expectedBytes {
+	expectedBytes := PreambleLongsShort*8 + 8*(1+int64(numBuckets)*int64(numHashes))
+	if int64(len(b)) < expectedBytes {
 		return nil, fmt.Errorf("at least %d bytes expected, actual %d", expectedBytes, len(b))
 	}
+	cms.ensureTable()
 
 	// Decode directly from the validated input to avoid a table-sized
 	// temporary buffer in binary.Read.

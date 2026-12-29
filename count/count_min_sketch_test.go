@@ -64,7 +64,7 @@ func Test_CountMinSketch(t *testing.T) {
 		assert.Equal(t, numHashes, cms.GetNumHashes())
 		assert.Equal(t, numBuckets, cms.GetNumBuckets())
 		assert.Equal(t, seed, cms.GetSeed())
-		assert.True(t, cms.isEmpty())
+		assert.True(t, cms.IsEmpty())
 	})
 
 	t.Run("CM default seed", func(t *testing.T) {
@@ -235,13 +235,13 @@ func Test_CountMinSketch(t *testing.T) {
 		assert.NoError(t, err)
 		x := "x"
 
-		assert.True(t, cms.isEmpty())
+		assert.True(t, cms.IsEmpty())
 		estimate := cms.GetEstimateString(x)
 		assert.Equal(t, int64(0), estimate) // no items in sketch so estimate should be zero
 
 		err = cms.UpdateString(x, int64(1))
 		assert.NoError(t, err)
-		assert.False(t, cms.isEmpty())
+		assert.False(t, cms.IsEmpty())
 		insertedWeights += 1
 		estimate = cms.GetEstimateString(x)
 		assert.Equal(t, insertedWeights, estimate)
@@ -771,7 +771,7 @@ func TestCountMinSketchV2(t *testing.T) {
 		assert.NoError(t, c.Update(nil, 5))
 		assert.NoError(t, c.Update([]byte{}, 5))
 		assert.NoError(t, c.UpdateString("", 5))
-		assert.True(t, c.isEmpty())
+		assert.True(t, c.IsEmpty())
 
 		// Checked on a non-empty sketch, where the bounds of a real item are nonzero.
 		assert.NoError(t, c.UpdateString("x", 100))
@@ -796,6 +796,30 @@ func TestCountMinSketchV2(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, serialize(t, expected), serialize(t, c))
 	})
+}
+
+func TestCountMinSketch_GetSerializedSizeBytes(t *testing.T) {
+	const (
+		emptySize = 16
+		fullSize  = 16 + 8 + 3*17*8
+	)
+
+	c, err := NewCountMinSketchWithDefaultSeed(3, 17)
+	assert.NoError(t, err)
+	image := serialize(t, c)
+	assert.Equal(t, emptySize, c.GetSerializedSizeBytes())
+	assert.Len(t, image, emptySize)
+
+	image[1] = SerialVersion1
+	v1, err := NewCountMinSketchFromSliceWithDefaultSeed(image)
+	assert.NoError(t, err)
+	assert.Equal(t, emptySize, v1.GetSerializedSizeBytes())
+
+	for _, sketch := range []*CountMinSketch{c, v1} {
+		assert.NoError(t, sketch.UpdateString("x", 5))
+		assert.Equal(t, fullSize, sketch.GetSerializedSizeBytes())
+		assert.Len(t, serialize(t, sketch), fullSize)
+	}
 }
 
 func serialize(t *testing.T, c *CountMinSketch) []byte {

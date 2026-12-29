@@ -32,6 +32,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"strings"
 
 	"github.com/cespare/xxhash/v2"
 
@@ -131,7 +132,8 @@ func (c *CountMinSketch) GetRelativeError() float64 {
 	return math.Exp(1.0) / float64(c.numBuckets)
 }
 
-func (c *CountMinSketch) isEmpty() bool {
+// IsEmpty returns true if the total weight is 0.
+func (c *CountMinSketch) IsEmpty() bool {
 	return c.totalWeight == 0
 }
 
@@ -280,13 +282,22 @@ func (c *CountMinSketch) Merge(otherSketch *CountMinSketch) error {
 	return nil
 }
 
+// GetSerializedSizeBytes returns the number of bytes Serialize writes for the current sketch.
+func (c *CountMinSketch) GetSerializedSizeBytes() int {
+	if c.IsEmpty() {
+		return PreambleLongsShort * 8
+	}
+	// preamble + total weight + table
+	return PreambleLongsShort*8 + 8*(1+int(c.numBuckets)*int(c.numHashes))
+}
+
 func (c *CountMinSketch) Serialize(w io.Writer) error {
 	preambleLongs := byte(PreambleLongsShort)
 	serVer := c.serialVersion
 	familyID := byte(internal.FamilyEnum.CountMinSketch.Id)
 
 	var flagsByte byte
-	if c.isEmpty() {
+	if c.IsEmpty() {
 		flagsByte |= 1 << IsEmpty
 	}
 	unused32 := uint32(Null32)
@@ -327,7 +338,7 @@ func (c *CountMinSketch) Serialize(w io.Writer) error {
 	}
 
 	// Skip rest if sketch is empty
-	if c.isEmpty() {
+	if c.IsEmpty() {
 		return nil
 	}
 
@@ -336,6 +347,28 @@ func (c *CountMinSketch) Serialize(w io.Writer) error {
 	}
 
 	return binary.Write(w, binary.LittleEndian, c.sketchSlice)
+}
+
+// String returns a human-readable summary of this sketch.
+func (c *CountMinSketch) String() string {
+	capacity := int(c.numBuckets) * int(c.numHashes)
+	filled := 0
+	for _, count := range c.sketchSlice {
+		if count != 0 {
+			filled++
+		}
+	}
+
+	var sb strings.Builder
+	sb.WriteString("### CountMinSketch SUMMARY:\n")
+	fmt.Fprintf(&sb, "   Num hashes     : %d\n", c.numHashes)
+	fmt.Fprintf(&sb, "   Num buckets    : %d\n", c.numBuckets)
+	fmt.Fprintf(&sb, "   Total weight   : %d\n", c.totalWeight)
+	fmt.Fprintf(&sb, "   Capacity bins  : %d\n", capacity)
+	fmt.Fprintf(&sb, "   Filled bins    : %d\n", filled)
+	fmt.Fprintf(&sb, "   Pct filled     : %.3f%%\n", float64(filled)*100/float64(capacity))
+	sb.WriteString("### END SKETCH SUMMARY\n")
+	return sb.String()
 }
 
 // NewCountMinSketchFromSlice deserializes a Count-Min sketch from a byte slice.

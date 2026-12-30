@@ -200,10 +200,11 @@ func (d *Double) Update(value float64) error {
 	return nil
 }
 
-// Merge merges another Double into this one
+// Merge merges another Double into this one.
+// Merging with an empty sketch is a no-op.
 func (d *Double) Merge(other *Double) error {
 	if other.IsEmpty() {
-		return ErrEmpty
+		return nil
 	}
 
 	// Extreme centroid means are not the true min/max when those centroids have weight > 1.

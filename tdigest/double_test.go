@@ -168,8 +168,15 @@ func TestDouble_Merge(t *testing.T) {
 		}
 
 		err = sk1.Merge(sk2)
-		assert.ErrorIs(t, err, ErrEmpty)
+		assert.NoError(t, err)
 		assert.Equal(t, uint64(50), sk1.TotalWeight())
+
+		minVal, err := sk1.MinValue()
+		assert.NoError(t, err)
+		assert.Equal(t, 0.0, minVal)
+		maxVal, err := sk1.MaxValue()
+		assert.NoError(t, err)
+		assert.Equal(t, 49.0, maxVal)
 	})
 
 	t.Run("Merge Non-Empty Into Empty", func(t *testing.T) {
@@ -195,7 +202,7 @@ func TestDouble_Merge(t *testing.T) {
 		assert.NoError(t, err)
 
 		err = sk1.Merge(sk2)
-		assert.ErrorIs(t, err, ErrEmpty)
+		assert.NoError(t, err)
 		assert.True(t, sk1.IsEmpty())
 	})
 

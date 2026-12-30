@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -878,6 +879,58 @@ func TestEncoderErrors(t *testing.T) {
 }
 
 func TestDecoderErrors(t *testing.T) {
+	t.Run("Reject non-positive theta longs", func(t *testing.T) {
+		us, err := NewQuickSelectUpdateSketch(WithUpdateSketchLgK(4), WithUpdateSketchSeed(DefaultSeed))
+		assert.NoError(t, err)
+		for i := uint64(0); i < 100; i++ {
+			assertUpdate(t, us.UpdateUint64(i))
+		}
+		cs := us.Compact(true)
+		assert.True(t, cs.IsEstimationMode())
+
+		var v4Buf, v3Buf bytes.Buffer
+		enc4 := NewEncoder(&v4Buf, true)
+		assert.NoError(t, enc4.Encode(cs))
+		enc3 := NewEncoder(&v3Buf, false)
+		assert.NoError(t, enc3.Encode(cs))
+		v4 := v4Buf.Bytes()
+		v3 := v3Buf.Bytes()
+		assert.GreaterOrEqual(t, len(v4), 16)
+		assert.GreaterOrEqual(t, len(v3), 24)
+
+		v1 := bytes.Clone(v3)
+		v1[1] = 1
+		v2 := bytes.Clone(v3)
+		v2[1] = 2
+		images := []struct {
+			name string
+			base []byte
+		}{
+			{"v1", v1},
+			{"v2", v2},
+			{"v3", v3},
+			{"v4", v4},
+		}
+
+		for _, img := range images {
+			thetaOffset := 16
+			if img.name == "v4" {
+				thetaOffset = 8
+			}
+			for _, thetaVal := range []uint64{0, math.MaxUint64, math.MaxInt64 + 1} {
+				data := bytes.Clone(img.base)
+				binary.LittleEndian.PutUint64(data[thetaOffset:], thetaVal)
+				_, decodeErr := Decode(data, DefaultSeed)
+				_, wrapErr := WrapCompactSketch(data, DefaultSeed)
+				assert.Error(t, decodeErr, "%s theta=%d Decode", img.name, thetaVal)
+				assert.Error(t, wrapErr, "%s theta=%d WrapCompactSketch", img.name, thetaVal)
+			}
+			validData := bytes.Clone(img.base)
+			binary.LittleEndian.PutUint64(validData[thetaOffset:], MaxTheta)
+			_, decodeErr := Decode(validData, DefaultSeed)
+			assert.NoError(t, decodeErr, "%s theta=MaxTheta Decode", img.name)
+		}
+	})
 	t.Run("Reader returns error", func(t *testing.T) {
 		expectedErr := errors.New("connection reset")
 		errReader := &errorReader{err: expectedErr}

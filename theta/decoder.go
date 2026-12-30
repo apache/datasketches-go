@@ -165,6 +165,9 @@ func decodeVersion4(bytes []byte, seed uint64) (compactSketchData, error) {
 			return compactSketchData{}, err
 		}
 		theta = binary.LittleEndian.Uint64(bytes[compactSketchV4ThetaU64*8:])
+		if err := checkThetaLong(theta); err != nil {
+			return compactSketchData{}, err
+		}
 	}
 
 	numEntriesBytes := bytes[compactSketchV4NumEntriesBytesByte]
@@ -242,6 +245,9 @@ func decodeVersion3(bytes []byte, seed uint64) (compactSketchData, error) {
 			return compactSketchData{}, err
 		}
 		theta = binary.LittleEndian.Uint64(bytes[compactSketchThetaU64*8:])
+		if err := checkThetaLong(theta); err != nil {
+			return compactSketchData{}, err
+		}
 	}
 
 	// Single entry case
@@ -350,6 +356,9 @@ func decodeVersion2(bytes []byte, seed uint64) (compactSketchData, error) {
 		}
 		numEntries := binary.LittleEndian.Uint32(bytes[compactSketchNumEntriesU32*4:])
 		theta := binary.LittleEndian.Uint64(bytes[compactSketchThetaU64*8:])
+		if err := checkThetaLong(theta); err != nil {
+			return compactSketchData{}, err
+		}
 
 		isEmpty := numEntries == 0 && theta == MaxTheta
 		if isEmpty {
@@ -395,6 +404,9 @@ func decodeVersion1(bytes []byte, seed uint64) (compactSketchData, error) {
 	}
 	numEntries := binary.LittleEndian.Uint32(bytes[compactSketchNumEntriesU32*4:])
 	theta := binary.LittleEndian.Uint64(bytes[compactSketchThetaU64*8:])
+	if err := checkThetaLong(theta); err != nil {
+		return compactSketchData{}, err
+	}
 
 	isEmpty := numEntries == 0 && theta == MaxTheta
 	if isEmpty {
@@ -424,6 +436,14 @@ func decodeVersion1(bytes []byte, seed uint64) (compactSketchData, error) {
 		entryBits:       64,
 		bytes:           bytes,
 	}, nil
+}
+
+// checkThetaLong checks a theta value read from an image: as a signed long it is in [1, math.MaxInt64].
+func checkThetaLong(theta uint64) error {
+	if theta == 0 || theta > MaxTheta {
+		return fmt.Errorf("possible corruption: theta must be greater than 0 and at most %d: %d", MaxTheta, theta)
+	}
+	return nil
 }
 
 func validateMemorySize(bytes []byte, expectedBytes int) error {

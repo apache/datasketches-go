@@ -436,10 +436,6 @@ func NewReservoirItemsSketchFromSlice[T any](data []byte, serde common.ItemSketc
 
 	flags := data[3]
 	isEmpty := (flags & flagEmpty) != 0
-	n := 0
-	if !isEmpty {
-		n = int(binary.LittleEndian.Uint64(data[8:]))
-	}
 
 	k := int(binary.LittleEndian.Uint32(data[4:]))
 
@@ -460,7 +456,16 @@ func NewReservoirItemsSketchFromSlice[T any](data []byte, serde common.ItemSketc
 		return NewReservoirItemsSketch[T](k, WithReservoirItemsSketchResizeFactor(rf))
 	}
 
+	if preambleLong == preambleIntsEmpty {
+		return nil, fmt.Errorf("possible corruption: Non-empty sketch with only %d preamble ints", preambleIntsEmpty)
+	}
+
 	preambleLongBytes := internal.FamilyEnum.ReservoirItems.MaxPreLongs * 8
+	if len(data) < preambleLongBytes {
+		return nil, errors.New("data too short for non-empty sketch")
+	}
+	n := int(binary.LittleEndian.Uint64(data[8:]))
+
 	capacity := k
 	if n < k {
 		ceilingLgK, _ := internal.ExactLog2(common.CeilingPowerOf2(k))

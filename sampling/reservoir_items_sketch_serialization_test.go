@@ -377,4 +377,33 @@ func TestReservoirItemsSketchDeserializationErrors(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "preamble")
 	})
+
+	t.Run("NonEmptyWithEmptyPreLongs", func(t *testing.T) {
+		sketch, err := NewReservoirItemsSketch[int64](10)
+		assert.NoError(t, err)
+		assert.NoError(t, sketch.Update(1))
+
+		data, err := sketch.ToSlice(common.ItemSketchLongSerDe{})
+		assert.NoError(t, err)
+		data[0] = (data[0] & resizeFactorMask) | preambleIntsEmpty
+
+		_, err = NewReservoirItemsSketchFromSlice[int64](data, common.ItemSketchLongSerDe{})
+		assert.ErrorContains(t, err, "Non-empty sketch with only")
+	})
+}
+
+func TestReservoirItemsSketchFromSliceTruncated(t *testing.T) {
+	sketch, err := NewReservoirItemsSketch[string](10)
+	assert.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		assert.NoError(t, sketch.Update(fmt.Sprint(i)))
+	}
+	data, err := sketch.ToSlice(common.ItemSketchStringSerDe{})
+	assert.NoError(t, err)
+	assert.Greater(t, len(data), 16)
+
+	for length := 0; length < len(data); length++ {
+		_, err := NewReservoirItemsSketchFromSlice[string](data[:length], common.ItemSketchStringSerDe{})
+		assert.Error(t, err, "truncated to %d bytes", length)
+	}
 }

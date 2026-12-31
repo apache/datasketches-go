@@ -377,6 +377,19 @@ func TestReservoirItemsSketchDeserializationErrors(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "preamble")
 	})
+
+	t.Run("NonEmptyWithEmptyPreLongs", func(t *testing.T) {
+		sketch, err := NewReservoirItemsSketch[int64](10)
+		assert.NoError(t, err)
+		assert.NoError(t, sketch.Update(1))
+
+		data, err := sketch.ToSlice(common.ItemSketchLongSerDe{})
+		assert.NoError(t, err)
+		data[0] = (data[0] & resizeFactorMask) | preambleIntsEmpty
+
+		_, err = NewReservoirItemsSketchFromSlice[int64](data, common.ItemSketchLongSerDe{})
+		assert.ErrorContains(t, err, "Non-empty sketch with only")
+	})
 }
 
 func TestReservoirItemsSketchFromSliceTruncated(t *testing.T) {

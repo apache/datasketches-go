@@ -91,13 +91,13 @@ func intersect(target, source []uint64) uint64 {
 	return count
 }
 
-// invert performs a bitwise NOT operation on the array.
-// Returns the number of bits set in the result.
-func invert(array []uint64) uint64 {
+// andNot performs a bitwise AND-NOT operation between target and source arrays.
+// The result is stored in target. Returns the number of bits set in the result.
+func andNot(target, source []uint64) uint64 {
 	count := uint64(0)
-	for i := range array {
-		array[i] = ^array[i]
-		count += uint64(bits.OnesCount64(array[i]))
+	for i := range target {
+		target[i] &^= source[i]
+		count += uint64(bits.OnesCount64(target[i]))
 	}
 	return count
 }

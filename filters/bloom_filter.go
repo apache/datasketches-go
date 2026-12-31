@@ -37,7 +37,8 @@ import (
 
 // BloomFilter is a probabilistic data structure for set membership testing.
 // It provides constant-time updates and queries with a configurable false
-// positive rate. No false negatives are possible.
+// positive rate. No false negatives are possible, except after Difference, which
+// can also remove items that should have stayed.
 //
 // A BloomFilter does no locking. Callers must synchronize access if any
 // goroutine modifies the filter while others use it.
@@ -72,7 +73,7 @@ type BloomFilter interface {
 	// Set operations
 	Union(other BloomFilter) error
 	Intersect(other BloomFilter) error
-	Invert() error
+	Difference(other BloomFilter) error
 	IsCompatible(other BloomFilter) bool
 
 	// State queries
@@ -537,11 +538,28 @@ func (bf *bloomFilterImpl) Intersect(other BloomFilter) error {
 	return nil
 }
 
-// Invert flips all bits in the filter.
-// This inverts the notion of membership.
-func (bf *bloomFilterImpl) Invert() error {
-	bf.ensureBitArray()
-	bf.numBitsSet = invert(bf.bitArray)
+// Difference performs a bitwise AND-NOT operation with another filter.
+// After difference, this filter approximates the items that were added to it but
+// not to the other filter:
+//   - Items added to the other filter are never found.
+//   - Items added only to this filter are lost if they share any bit with the other
+//     filter. An item is kept with a probability of about (1-f)^k, where f is the
+//     fraction of bits set in the other filter and k is the number of hash
+//     functions, so the other filter should be sparse.
+//   - Items added to neither filter can still be false positives, but no more often
+//     than before.
+func (bf *bloomFilterImpl) Difference(other BloomFilter) error {
+	if !bf.IsCompatible(other) {
+		return fmt.Errorf("cannot difference incompatible bloom filters")
+	}
+	otherImpl, ok := other.(*bloomFilterImpl)
+	if !ok {
+		return fmt.Errorf("cannot difference with non-standard bloom filter implementation")
+	}
+	if bf.IsEmpty() || otherImpl.IsEmpty() {
+		return nil
+	}
+	bf.numBitsSet = andNot(bf.bitArray, otherImpl.bitArray)
 	return nil
 }
 

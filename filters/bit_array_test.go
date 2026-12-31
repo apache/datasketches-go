@@ -69,33 +69,30 @@ func TestBitArrayBasicOperations(t *testing.T) {
 	assert.Equal(t, uint64(2), countBitsSet(array))
 }
 
-func TestBitArrayInversion(t *testing.T) {
-	// Create array with 128 bits
-	array := make([]uint64, 2)
+func TestBitArrayAndNot(t *testing.T) {
+	array1 := make([]uint64, 3)
+	array2 := make([]uint64, 3)
 
-	// Set some bits
-	setBit(array, 0)
-	setBit(array, 10)
-	setBit(array, 63)
-	setBit(array, 100)
-	assert.Equal(t, uint64(4), countBitsSet(array))
+	// Array1: bits 60-69, across the first two longs
+	for i := uint64(60); i < 70; i++ {
+		setBit(array1, i)
+	}
 
-	// Invert
-	count := invert(array)
-	assert.Equal(t, uint64(128-4), count)
-	assert.Equal(t, uint64(128-4), countBitsSet(array))
+	// Array2: bits 65-74
+	for i := uint64(65); i < 75; i++ {
+		setBit(array2, i)
+	}
 
-	// Previously set bits should now be clear
-	assert.False(t, getBit(array, 0))
-	assert.False(t, getBit(array, 10))
-	assert.False(t, getBit(array, 63))
-	assert.False(t, getBit(array, 100))
+	// Only bits 60-64 are not in array2
+	count := andNot(array1, array2)
+	assert.Equal(t, uint64(5), count)
+	assert.Equal(t, uint64(5), countBitsSet(array1))
+	for i := uint64(60); i < 65; i++ {
+		assert.True(t, getBit(array1, i))
+	}
 
-	// Previously clear bits should now be set
-	assert.True(t, getBit(array, 1))
-	assert.True(t, getBit(array, 50))
-	assert.True(t, getBit(array, 64))
-	assert.True(t, getBit(array, 127))
+	// The source is unchanged
+	assert.Equal(t, uint64(10), countBitsSet(array2))
 }
 
 func TestBitArrayUnion(t *testing.T) {

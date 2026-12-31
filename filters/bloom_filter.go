@@ -20,8 +20,9 @@
 //
 // The Bloom filter is a space-efficient probabilistic data structure that is used
 // to test whether an element is a member of a set. False positive matches are
-// possible, but false negatives are not. This implementation uses XXHash64 with
-// Kirsch-Mitzenmacher double hashing optimization.
+// possible, but false negatives are not, except after BloomFilter.Difference.
+// This implementation uses XXHash64 with Kirsch-Mitzenmacher double hashing
+// optimization.
 package filters
 
 import (

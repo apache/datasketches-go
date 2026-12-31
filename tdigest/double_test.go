@@ -455,6 +455,17 @@ func TestDouble_TotalWeight(t *testing.T) {
 }
 
 func TestDouble_Rank(t *testing.T) {
+	t.Run("Finite weighted distance preserves rounding", func(t *testing.T) {
+		sk, err := newDoubleFromInternalStates(false, DefaultK, 0, 3,
+			[]doublePrecisionCentroid{{mean: 0, weight: 7}, {mean: 3, weight: 7}},
+			14, nil)
+		assert.NoError(t, err)
+
+		rank, err := sk.Rank(1)
+		assert.NoError(t, err)
+		assert.Equal(t, 5.0/12.0, rank)
+	})
+
 	t.Run("Span exceeds float64 range", func(t *testing.T) {
 		sk, err := NewDouble(DefaultK)
 		assert.NoError(t, err)

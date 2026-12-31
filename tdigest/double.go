@@ -392,8 +392,15 @@ func (d *Double) rank(value float64, cursor *weightCursor) (float64, error) {
 	weightDelta -= float64(d.centroids[lowerIdx].weight) / 2.0
 	weightDelta += float64(d.centroids[upperIdx].weight) / 2.0
 
-	if d.centroids[upperIdx].mean > d.centroids[lowerIdx].mean {
-		fraction := interpolationFraction(value, d.centroids[lowerIdx].mean, d.centroids[upperIdx].mean)
+	lowerMean, upperMean := d.centroids[lowerIdx].mean, d.centroids[upperIdx].mean
+	span := upperMean - lowerMean
+	if span > 0 {
+		// Preserve the original rounding unless an intermediate result overflows.
+		weightedDistance := weightDelta * (value - lowerMean)
+		if !math.IsInf(span, 1) && !math.IsInf(weightedDistance, 0) {
+			return (weightBelow + weightedDistance/span) / float64(d.centroidsWeight), nil
+		}
+		fraction := interpolationFraction(value, lowerMean, upperMean)
 		return (weightBelow + weightDelta*fraction) / float64(d.centroidsWeight), nil
 	}
 	return (weightBelow + weightDelta/2.0) / float64(d.centroidsWeight), nil

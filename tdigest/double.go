@@ -75,8 +75,15 @@ type doublePrecisionCentroid struct {
 }
 
 func (c *doublePrecisionCentroid) add(other doublePrecisionCentroid) {
-	c.mean = weightedAverage(c.mean, float64(c.weight), other.mean, float64(other.weight))
+	oldMean, oldWeight := c.mean, c.weight
 	c.weight += other.weight
+	// Original update from the t-digest paper.
+	c.mean += (other.mean - c.mean) * float64(other.weight) / float64(c.weight)
+	if math.IsNaN(c.mean) || math.IsInf(c.mean, 0) {
+		// other.mean-c.mean overflowed for opposite-sign finite extremes;
+		// only then fall back to the overflow-safe weighted average.
+		c.mean = weightedAverage(oldMean, float64(oldWeight), other.mean, float64(other.weight))
+	}
 }
 
 // scaleFunction is equivalent of K_2 (default) in the Java implementation mentioned below

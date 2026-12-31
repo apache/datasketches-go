@@ -32,6 +32,10 @@ const DefaultSeed = uint64(9001)
 
 var maxBits = uint64(math.MaxInt32-internal.FamilyEnum.BloomFilter.MaxPreLongs) * 64
 
+// maxNumHashes is the largest number of hash functions that Java, which stores
+// it as a signed 16-bit integer, can read back.
+const maxNumHashes = math.MaxInt16
+
 // bloomFilterOptions holds optional parameters for filter construction.
 type bloomFilterOptions struct {
 	seed uint64
@@ -51,7 +55,7 @@ func WithSeed(seed uint64) BloomFilterOption {
 //
 // Parameters:
 //   - numBits: The number of bits in the filter (will be rounded up to multiple of 64)
-//   - numHashes: The number of hash functions to use
+//   - numHashes: The number of hash functions to use (at most 32767)
 //   - opts: Optional configuration (seed)
 //
 // Returns an error if parameters are invalid.
@@ -61,6 +65,9 @@ func NewBloomFilterBySize(numBits uint64, numHashes uint16, opts ...BloomFilterO
 	}
 	if numHashes == 0 {
 		return nil, fmt.Errorf("numHashes must be positive")
+	}
+	if numHashes > maxNumHashes {
+		return nil, fmt.Errorf("numHashes must be at most %d, got %d", maxNumHashes, numHashes)
 	}
 
 	// Check for overflow
@@ -76,17 +83,10 @@ func NewBloomFilterBySize(numBits uint64, numHashes uint16, opts ...BloomFilterO
 		opt(options)
 	}
 
-	// Round capacity to multiple of 64
-	capacityBits := roundCapacity(numBits)
-	numLongs := capacityBits / 64
-
 	return &bloomFilterImpl{
 		seed:         options.seed,
 		numHashes:    numHashes,
-		isDirty:      false,
-		capacityBits: capacityBits,
-		numBitsSet:   0,
-		bitArray:     make([]uint64, numLongs),
+		capacityBits: roundCapacity(numBits),
 	}, nil
 }
 
@@ -127,6 +127,10 @@ func NewBloomFilterWithDefault() (BloomFilter, error) {
 //
 // Formula: m = ceil(-n * ln(p) / (ln(2))^2)
 // where n = number of items, p = target false positive probability
+//
+// maxDistinctItems must be positive and targetFpp must be between 0 and 1, both
+// exclusive. Arguments are not validated: outside these ranges the result is
+// meaningless and can differ between platforms.
 func SuggestNumFilterBits(maxDistinctItems uint64, targetFpp float64) uint64 {
 	n := float64(maxDistinctItems)
 	p := targetFpp
@@ -140,6 +144,9 @@ func SuggestNumFilterBits(maxDistinctItems uint64, targetFpp float64) uint64 {
 //
 // Formula: k = ceil(-ln(p) / ln(2))
 // where p = target false positive probability
+//
+// targetFpp must be between 0 and 1, both exclusive. It is not validated:
+// outside this range the result is meaningless and can differ between platforms.
 func SuggestNumHashes(targetFpp float64) uint16 {
 	k := -math.Log(targetFpp) / math.Ln2
 	return uint16(math.Ceil(k))
@@ -149,6 +156,10 @@ func SuggestNumHashes(targetFpp float64) uint16 {
 //
 // Formula: k = ceil((m/n) * ln(2))
 // where m = number of bits, n = number of items
+//
+// Both arguments must be positive. They are not validated: if either is zero the
+// result is 1. If k does not fit in a uint16, the result is meaningless and can
+// differ between platforms.
 func SuggestNumHashesFromSize(maxDistinctItems, numFilterBits uint64) uint16 {
 	if maxDistinctItems == 0 {
 		return 1
@@ -204,13 +215,16 @@ func NewBloomFilterFromSlice(bytes []byte) (BloomFilter, error) {
 		return nil, fmt.Errorf("invalid family ID: %d (expected %d)", fID, familyID)
 	}
 
-	// Validate preamble longs
+	// Validate preamble longs. An empty Java filter backed by a MemorySegment
+	// writes the standard value, although its image has no more than the 24 bytes
+	// of any other empty filter.
 	isEmpty := isEmptyFlag(flags)
 	expectedPreambleLongs := uint8(preambleLongsEmpty)
 	if !isEmpty {
 		expectedPreambleLongs = uint8(preambleLongsStandard)
 	}
-	if pLongs != expectedPreambleLongs {
+	isJavaSegmentEmpty := isEmpty && pLongs == preambleLongsStandard
+	if pLongs != expectedPreambleLongs && !isJavaSegmentEmpty {
 		return nil, fmt.Errorf("invalid preamble longs: %d (expected %d for empty=%v)", pLongs, expectedPreambleLongs, isEmpty)
 	}
 
@@ -219,35 +233,43 @@ func NewBloomFilterFromSlice(bytes []byte) (BloomFilter, error) {
 		return nil, fmt.Errorf("numHashes must be positive")
 	}
 
-	// Calculate capacity
-	capacityBits := uint64(bitArrayLength) * 64
-
-	// Create filter structure
-	bf := &bloomFilterImpl{
-		seed:         seed,
-		numHashes:    numHashes,
-		isDirty:      false,
-		capacityBits: capacityBits,
-		numBitsSet:   0,
-		bitArray:     make([]uint64, bitArrayLength),
-	}
-
-	// Handle empty filter
+	// Validate the image size. bitArrayLength is untrusted, so this must happen
+	// before anything is allocated from it.
 	if isEmpty {
 		if len(bytes) != preambleEmptyBytes {
 			return nil, fmt.Errorf("empty filter size mismatch: got %d bytes, expected %d", len(bytes), preambleEmptyBytes)
 		}
-		return bf, nil
+	} else {
+		expectedSize := preambleBytes + uint64(bitArrayLength)*8
+		if uint64(len(bytes)) != expectedSize {
+			return nil, fmt.Errorf("non-empty filter size mismatch: got %d bytes, expected %d", len(bytes), expectedSize)
+		}
 	}
 
-	// Handle non-empty filter
-	expectedSize := preambleBytes + int(bitArrayLength)*8
-	if len(bytes) != expectedSize {
-		return nil, fmt.Errorf("non-empty filter size mismatch: got %d bytes, expected %d", len(bytes), expectedSize)
+	// Apply the same limits as NewBloomFilterBySize
+	if numHashes > maxNumHashes {
+		return nil, fmt.Errorf("numHashes must be at most %d, got %d", maxNumHashes, numHashes)
+	}
+	if bitArrayLength == 0 {
+		return nil, fmt.Errorf("bit array length must be positive")
+	}
+	capacityBits := uint64(bitArrayLength) * 64
+	if capacityBits > maxBits {
+		return nil, fmt.Errorf("bit array of %d bits exceeds the maximum of %d", capacityBits, maxBits)
+	}
+
+	bf := &bloomFilterImpl{
+		seed:         seed,
+		numHashes:    numHashes,
+		capacityBits: capacityBits,
+	}
+	if isEmpty {
+		return bf, nil
 	}
 
 	// Read the bit array and compute its population count so the cached count in
 	// the serialized image can be validated.
+	bf.ensureBitArray()
 	actualNumBitsSet := uint64(0)
 	for i := 0; i < int(bitArrayLength); i++ {
 		offset := bitArrayOffset + i*8

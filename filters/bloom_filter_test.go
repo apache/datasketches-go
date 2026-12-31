@@ -20,6 +20,7 @@ package filters
 import (
 	"encoding/binary"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,12 @@ func TestInvalidConstructorArguments(t *testing.T) {
 	// numHashes = 0
 	_, err = NewBloomFilterBySize(64, 0)
 	assert.Error(t, err)
+
+	// numHashes does not fit in Java's signed 16-bit field
+	_, err = NewBloomFilterBySize(64, math.MaxInt16+1)
+	assert.ErrorContains(t, err, "numHashes must be at most 32767, got 32768")
+	_, err = NewBloomFilterBySize(64, math.MaxUint16)
+	assert.ErrorContains(t, err, "numHashes must be at most 32767, got 65535")
 
 	// numBits too large (overflow)
 	_, err = NewBloomFilterBySize(1<<60, 3)
@@ -196,6 +203,11 @@ func TestIncompatibleSetOperations(t *testing.T) {
 	bf4, _ := NewBloomFilterBySize(256, 5, WithSeed(99))
 	assert.False(t, bf1.IsCompatible(bf4))
 	assert.Error(t, bf1.Intersect(bf4))
+
+	// Nil filter
+	assert.False(t, bf1.IsCompatible(nil))
+	assert.ErrorContains(t, bf1.Union(nil), "cannot union incompatible bloom filters")
+	assert.ErrorContains(t, bf1.Intersect(nil), "cannot intersect incompatible bloom filters")
 }
 
 func TestBasicUnion(t *testing.T) {
@@ -511,6 +523,224 @@ func TestDeserializeInvalidData(t *testing.T) {
 	assert.Contains(t, err.Error(), "numHashes must be positive")
 }
 
+func allocatedBytes(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+func newTestImage(size int, empty bool, numHashes uint16, bitArrayLength uint32) []byte {
+	image := make([]byte, size)
+	insertPreambleLongs(image, preambleLongsStandard)
+	if empty {
+		insertPreambleLongs(image, preambleLongsEmpty)
+		insertFlags(image, setEmptyFlag(0))
+	}
+	insertSerVer(image)
+	insertFamilyID(image)
+	insertNumHashes(image, numHashes)
+	insertSeed(image, DefaultSeed)
+	insertBitArrayLength(image, bitArrayLength)
+	return image
+}
+
+func TestDeserializeRejectsCorruptImages(t *testing.T) {
+	maxLongs := uint32(maxBits / 64)
+
+	testCases := []struct {
+		name  string
+		image []byte
+		err   string
+	}{
+		{"empty, zero length", newTestImage(24, true, 5, 0), "bit array length must be positive"},
+		{"non-empty, zero length", newTestImage(32, false, 5, 0), "bit array length must be positive"},
+		{"empty, above maximum size", newTestImage(24, true, 5, maxLongs+1), "exceeds the maximum"},
+		{"empty, largest length", newTestImage(24, true, 5, math.MaxUint32), "exceeds the maximum"},
+		{"non-empty, length without data", newTestImage(32, false, 5, 1<<24), "non-empty filter size mismatch: got 32 bytes, expected 134217760"},
+		{"non-empty, largest length", newTestImage(32, false, 5, math.MaxUint32), "non-empty filter size mismatch: got 32 bytes, expected 34359738392"},
+		{"non-empty, header only", newTestImage(24, false, 5, 1), "non-empty filter size mismatch: got 24 bytes, expected 40"},
+		{"non-empty, truncated", newTestImage(39, false, 5, 1), "non-empty filter size mismatch: got 39 bytes, expected 40"},
+		{"non-empty, trailing byte", newTestImage(41, false, 5, 1), "non-empty filter size mismatch: got 41 bytes, expected 40"},
+		{"empty, trailing data", newTestImage(32, true, 5, 1<<24), "empty filter size mismatch: got 32 bytes, expected 24"},
+		{"empty, numHashes 32768", newTestImage(24, true, 32768, 1), "numHashes must be at most 32767, got 32768"},
+		{"empty, numHashes 65535", newTestImage(24, true, 65535, 1), "numHashes must be at most 32767, got 65535"},
+		{"non-empty, numHashes 32768", newTestImage(40, false, 32768, 1), "numHashes must be at most 32767, got 32768"},
+		{"non-empty, numHashes 65535", newTestImage(40, false, 65535, 1), "numHashes must be at most 32767, got 65535"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bf BloomFilter
+			var err error
+			allocated := allocatedBytes(func() {
+				bf, err = NewBloomFilterFromSlice(tc.image)
+			})
+			assert.ErrorContains(t, err, tc.err)
+			assert.Nil(t, bf)
+			assert.Less(t, allocated, uint64(1<<20))
+		})
+	}
+}
+
+func TestMaxNumHashes(t *testing.T) {
+	bf, err := NewBloomFilterBySize(1<<20, math.MaxInt16)
+	assert.NoError(t, err)
+	assert.NoError(t, bf.UpdateInt64(1))
+	assert.True(t, bf.QueryInt64(1))
+
+	image, err := bf.ToCompactSlice()
+	assert.NoError(t, err)
+	decoded, err := NewBloomFilterFromSlice(image)
+	assert.NoError(t, err)
+	assert.Equal(t, uint16(math.MaxInt16), decoded.NumHashes())
+	assert.True(t, decoded.QueryInt64(1))
+}
+
+func TestDeserializeJavaMemorySegmentEmptyImage(t *testing.T) {
+	standard := newTestImage(24, true, 5, 4)
+	segment := newTestImage(24, true, 5, 4)
+	insertPreambleLongs(segment, preambleLongsStandard)
+
+	bf, err := NewBloomFilterFromSlice(segment)
+	assert.NoError(t, err)
+	assert.True(t, bf.IsEmpty())
+	assert.Equal(t, uint64(256), bf.Capacity())
+	assert.Equal(t, uint16(5), bf.NumHashes())
+	assert.Equal(t, DefaultSeed, bf.Seed())
+
+	image, err := bf.ToCompactSlice()
+	assert.NoError(t, err)
+	assert.Equal(t, standard, image)
+
+	assert.NoError(t, bf.UpdateInt64(1))
+	assert.True(t, bf.QueryInt64(1))
+
+	insertPreambleLongs(segment, 5)
+	_, err = NewBloomFilterFromSlice(segment)
+	assert.ErrorContains(t, err, "invalid preamble longs: 5 (expected 3 for empty=true)")
+
+	nonEmpty := newTestImage(40, false, 5, 1)
+	insertPreambleLongs(nonEmpty, preambleLongsEmpty)
+	_, err = NewBloomFilterFromSlice(nonEmpty)
+	assert.ErrorContains(t, err, "invalid preamble longs: 3 (expected 4 for empty=false)")
+}
+
+func TestEmptyFilterDoesNotAllocateBitArray(t *testing.T) {
+	const numBits = 1 << 30 // 128 MiB once allocated
+
+	allocated := allocatedBytes(func() {
+		bf, err := NewBloomFilterBySize(numBits, 5)
+		assert.NoError(t, err)
+		image, err := bf.ToCompactSlice()
+		assert.NoError(t, err)
+		assert.Len(t, image, preambleEmptyBytes)
+
+		decoded, err := NewBloomFilterFromSlice(image)
+		assert.NoError(t, err)
+		assert.Equal(t, uint64(numBits), decoded.Capacity())
+		assert.True(t, decoded.IsEmpty())
+		assert.False(t, decoded.QueryInt64(1))
+
+		assert.NoError(t, bf.Union(decoded))
+		assert.NoError(t, bf.Intersect(decoded))
+		assert.NoError(t, bf.Reset())
+		assert.True(t, bf.IsEmpty())
+	})
+	assert.Less(t, allocated, uint64(1<<20))
+}
+
+func TestOperationsOnUnallocatedFilter(t *testing.T) {
+	newEmpty := func(t *testing.T) BloomFilter {
+		t.Helper()
+		bf, err := NewBloomFilterBySize(1024, 5)
+		assert.NoError(t, err)
+		return bf
+	}
+	newWithItem := func(t *testing.T) BloomFilter {
+		t.Helper()
+		bf := newEmpty(t)
+		assert.NoError(t, bf.UpdateInt64(1))
+		return bf
+	}
+
+	t.Run("query and update", func(t *testing.T) {
+		bf := newEmpty(t)
+		assert.False(t, bf.QueryAndUpdateInt64(1))
+		assert.True(t, bf.QueryAndUpdateInt64(1))
+		assert.Equal(t, newWithItem(t).BitsUsed(), bf.BitsUsed())
+	})
+
+	t.Run("union with non-empty", func(t *testing.T) {
+		bf, other := newEmpty(t), newWithItem(t)
+		assert.NoError(t, bf.Union(other))
+		assert.True(t, bf.QueryInt64(1))
+		assert.Equal(t, other.BitsUsed(), bf.BitsUsed())
+
+		// The two filters do not share a bit array.
+		assert.NoError(t, bf.UpdateInt64(2))
+		assert.False(t, other.QueryInt64(2))
+	})
+
+	t.Run("non-empty union with empty", func(t *testing.T) {
+		bf := newWithItem(t)
+		bitsUsed := bf.BitsUsed()
+		assert.NoError(t, bf.Union(newEmpty(t)))
+		assert.True(t, bf.QueryInt64(1))
+		assert.Equal(t, bitsUsed, bf.BitsUsed())
+	})
+
+	t.Run("intersect with non-empty", func(t *testing.T) {
+		bf := newEmpty(t)
+		assert.NoError(t, bf.Intersect(newWithItem(t)))
+		assert.True(t, bf.IsEmpty())
+		assert.False(t, bf.QueryInt64(1))
+	})
+
+	t.Run("non-empty intersect with empty", func(t *testing.T) {
+		bf := newWithItem(t)
+		assert.NoError(t, bf.Intersect(newEmpty(t)))
+		assert.True(t, bf.IsEmpty())
+
+		// The old bits must be gone, not just hidden behind a zero count.
+		assert.NoError(t, bf.UpdateInt64(2))
+		assert.False(t, bf.QueryInt64(1))
+		assert.True(t, bf.QueryInt64(2))
+	})
+
+	t.Run("invert", func(t *testing.T) {
+		bf := newEmpty(t)
+		assert.NoError(t, bf.Invert())
+		assert.Equal(t, bf.Capacity(), bf.BitsUsed())
+		assert.True(t, bf.QueryInt64(1))
+	})
+}
+
+func TestEmptyInput(t *testing.T) {
+	bf, err := NewBloomFilterBySize(1024, 5)
+	assert.NoError(t, err)
+
+	// Empty strings, byte slices and int64 arrays are ignored.
+	assert.NoError(t, bf.UpdateString(""))
+	assert.NoError(t, bf.UpdateSlice(nil))
+	assert.NoError(t, bf.UpdateSlice([]byte{}))
+	assert.NoError(t, bf.UpdateInt64Array(nil))
+	assert.NoError(t, bf.UpdateInt64Array([]int64{}))
+	assert.False(t, bf.QueryAndUpdateString(""))
+	assert.False(t, bf.QueryAndUpdateSlice(nil))
+	assert.False(t, bf.QueryAndUpdateSlice([]byte{}))
+	assert.False(t, bf.QueryAndUpdateInt64Array(nil))
+	assert.True(t, bf.IsEmpty())
+
+	// Queries return false even when every bit is set.
+	assert.NoError(t, bf.Invert())
+	assert.False(t, bf.QueryString(""))
+	assert.False(t, bf.QuerySlice(nil))
+	assert.False(t, bf.QuerySlice([]byte{}))
+	assert.False(t, bf.QueryInt64Array(nil))
+}
+
 func TestDeserializeRejectsMismatchedNumBitsSet(t *testing.T) {
 	bf, err := NewBloomFilterBySize(256, 5, WithSeed(777))
 	assert.NoError(t, err)
@@ -803,7 +1033,6 @@ func TestArrayUpdateMethods(t *testing.T) {
 	bf := &bloomFilterImpl{
 		seed:         seed,
 		numHashes:    bfDoubles.NumHashes(),
-		isDirty:      false,
 		capacityBits: bfDoubles.Capacity(),
 		numBitsSet:   0,
 		bitArray:     make([]uint64, bfDoubles.Capacity()/64),

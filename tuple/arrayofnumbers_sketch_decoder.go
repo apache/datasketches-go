@@ -129,7 +129,7 @@ func (dec *ArrayOfNumbersSketchDecoder[V]) Decode(r io.Reader) (*ArrayOfNumbersC
 			return nil, err
 		}
 
-		hashes := make([]uint64, 0, numEntries)
+		hashes := make([]uint64, 0, preallocatedEntries(numEntries))
 		var hashBuf [8]byte
 		for i := uint32(0); i < numEntries; i++ {
 			if _, err := io.ReadFull(r, hashBuf[:]); err != nil {
@@ -139,7 +139,7 @@ func (dec *ArrayOfNumbersSketchDecoder[V]) Decode(r io.Reader) (*ArrayOfNumbersC
 			hashes = append(hashes, binary.LittleEndian.Uint64(hashBuf[:]))
 		}
 
-		entries = make([]entry[*ArrayOfNumbersSummary[V]], 0, numEntries)
+		entries = make([]entry[*ArrayOfNumbersSummary[V]], 0, preallocatedEntries(numEntries))
 		for i := uint32(0); i < numEntries; i++ {
 			summary, err := dec.read(r, numberOfValuesInSummary)
 			if err != nil {

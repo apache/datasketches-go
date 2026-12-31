@@ -27,6 +27,18 @@ import (
 	"github.com/apache/datasketches-go/theta"
 )
 
+// maxPreallocatedEntries bounds how many entries the decoders in this package
+// preallocate based on the entry count claimed by the input. The count comes
+// from untrusted bytes and is not validated against the actual input size
+// (the decoders read from an io.Reader), so preallocating the full claimed
+// count would let a small corrupt input force a huge allocation. The slices
+// grow via append as entries are actually read instead.
+const maxPreallocatedEntries = 1024
+
+func preallocatedEntries(numEntries uint32) int {
+	return int(min(numEntries, maxPreallocatedEntries))
+}
+
 // SummaryReader reads and returns a summary from the reader.
 // Implementations should read the format written by a corresponding SummaryWriter.
 //
@@ -132,7 +144,7 @@ func (dec *Decoder[S]) Decode(r io.Reader) (*CompactSketch[S], error) {
 		}
 	}
 
-	entries := make([]entry[S], numEntries)
+	entries := make([]entry[S], 0, preallocatedEntries(numEntries))
 	var hashBuf [8]byte
 	for i := uint32(0); i < numEntries; i++ {
 		if _, err := io.ReadFull(r, hashBuf[:]); err != nil {
@@ -145,7 +157,7 @@ func (dec *Decoder[S]) Decode(r io.Reader) (*CompactSketch[S], error) {
 			return nil, err
 		}
 
-		entries[i] = entry[S]{Hash: hash, Summary: summary}
+		entries = append(entries, entry[S]{Hash: hash, Summary: summary})
 	}
 
 	isOrdered := (flags & (1 << flagIsOrdered)) != 0

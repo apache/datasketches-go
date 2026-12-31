@@ -18,6 +18,7 @@
 package tuple
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -257,12 +258,16 @@ func readStrings(r io.Reader) ([]string, error) {
 			return nil, err
 		}
 
-		bytes := make([]byte, length)
-		if _, err := io.ReadFull(r, bytes); err != nil {
+		// The claimed length comes from untrusted input: read incrementally
+		// instead of preallocating it, so a corrupt length cannot force a
+		// huge allocation before the read fails.
+		var buf bytes.Buffer
+		buf.Grow(int(min(length, maxPreallocatedEntries)))
+		if _, err := io.CopyN(&buf, r, int64(length)); err != nil {
 			return nil, err
 		}
 
-		values = append(values, string(bytes))
+		values = append(values, buf.String())
 	}
 
 	return values, nil

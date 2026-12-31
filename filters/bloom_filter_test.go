@@ -145,46 +145,6 @@ func TestBasicOperations(t *testing.T) {
 	assert.Equal(t, uint64(0), bf.BitsUsed())
 }
 
-func TestInversion(t *testing.T) {
-	bf, err := NewBloomFilterBySize(256, 5, WithSeed(42))
-	assert.NoError(t, err)
-
-	// Insert some items
-	for i := uint64(0); i < 100; i++ {
-		err := bf.UpdateUInt64(i)
-		assert.NoError(t, err)
-	}
-
-	bitsUsedBefore := bf.BitsUsed()
-	capacity := bf.Capacity()
-
-	// Count items that appear present before inversion
-	presentBefore := 0
-	for i := uint64(0); i < 100; i++ {
-		if bf.QueryUInt64(i) {
-			presentBefore++
-		}
-	}
-	assert.Equal(t, 100, presentBefore)
-
-	// Invert
-	err = bf.Invert()
-	assert.NoError(t, err)
-
-	// Bits used should be inverted
-	bitsUsedAfter := bf.BitsUsed()
-	assert.Equal(t, capacity-bitsUsedBefore, bitsUsedAfter)
-
-	// Most original items should now not be present
-	stillPresent := 0
-	for i := uint64(0); i < 100; i++ {
-		if bf.QueryUInt64(i) {
-			stillPresent++
-		}
-	}
-	assert.Less(t, stillPresent, 10) // Very few should still appear present
-}
-
 func TestIncompatibleSetOperations(t *testing.T) {
 	bf1, _ := NewBloomFilterBySize(256, 5, WithSeed(42))
 
@@ -193,6 +153,7 @@ func TestIncompatibleSetOperations(t *testing.T) {
 	assert.False(t, bf1.IsCompatible(bf2))
 	assert.Error(t, bf1.Union(bf2))
 	assert.Error(t, bf1.Intersect(bf2))
+	assert.ErrorContains(t, bf1.Difference(bf2), "cannot difference incompatible bloom filters")
 
 	// Different num_hashes
 	bf3, _ := NewBloomFilterBySize(256, 7, WithSeed(42))
@@ -208,6 +169,7 @@ func TestIncompatibleSetOperations(t *testing.T) {
 	assert.False(t, bf1.IsCompatible(nil))
 	assert.ErrorContains(t, bf1.Union(nil), "cannot union incompatible bloom filters")
 	assert.ErrorContains(t, bf1.Intersect(nil), "cannot intersect incompatible bloom filters")
+	assert.ErrorContains(t, bf1.Difference(nil), "cannot difference incompatible bloom filters")
 }
 
 func TestBasicUnion(t *testing.T) {
@@ -284,6 +246,67 @@ func TestBasicIntersection(t *testing.T) {
 	}
 	// Allow some false positives
 	assert.Less(t, presentOutside, int(n/10))
+}
+
+func TestBasicDifference(t *testing.T) {
+	const n = 1024
+	bf1, err := NewBloomFilterBySize(8192, 5)
+	assert.NoError(t, err)
+	bf2, err := NewBloomFilterBySize(8192, 5)
+	assert.NoError(t, err)
+
+	// bf1 has [0, n) and bf2 has [n/2, 3n/2)
+	for i := int64(0); i < n; i++ {
+		assert.NoError(t, bf1.UpdateInt64(i))
+		assert.NoError(t, bf2.UpdateInt64(n/2+i))
+	}
+	bitsBefore := bf1.BitsUsed()
+	otherBefore, err := bf2.ToCompactSlice()
+	assert.NoError(t, err)
+
+	assert.NoError(t, bf1.Difference(bf2))
+	assert.Less(t, bf1.BitsUsed(), bitsBefore)
+
+	// Everything added to bf2 is gone, without exception.
+	for i := int64(n / 2); i < 3*n/2; i++ {
+		assert.False(t, bf1.QueryInt64(i), "item %d should be removed", i)
+	}
+
+	// Items only in bf1 are kept with probability (1-f)^k.
+	expected := n / 2 * math.Pow(1-float64(bf2.BitsUsed())/float64(bf2.Capacity()), float64(bf2.NumHashes()))
+	kept := 0
+	for i := int64(0); i < n/2; i++ {
+		if bf1.QueryInt64(i) {
+			kept++
+		}
+	}
+	assert.InDelta(t, expected, kept, expected/2)
+
+	// The other filter is unchanged, and the cached bit count is exact.
+	otherAfter, err := bf2.ToCompactSlice()
+	assert.NoError(t, err)
+	assert.Equal(t, otherBefore, otherAfter)
+	image, err := bf1.ToCompactSlice()
+	assert.NoError(t, err)
+	_, err = NewBloomFilterFromSlice(image)
+	assert.NoError(t, err)
+}
+
+func TestDifferenceWithSelf(t *testing.T) {
+	bf, err := NewBloomFilterBySize(4096, 4)
+	assert.NoError(t, err)
+	for i := int64(0); i < 200; i++ {
+		assert.NoError(t, bf.UpdateInt64(i))
+	}
+
+	assert.NoError(t, bf.Difference(bf))
+	assert.True(t, bf.IsEmpty())
+	assert.False(t, bf.QueryInt64(0))
+
+	// The filter can be used again.
+	assert.NoError(t, bf.UpdateInt64(1))
+	assert.True(t, bf.QueryInt64(1))
+	assert.False(t, bf.QueryInt64(0))
 }
 
 func TestQueryAndUpdate(t *testing.T) {
@@ -645,6 +668,7 @@ func TestEmptyFilterDoesNotAllocateBitArray(t *testing.T) {
 
 		assert.NoError(t, bf.Union(decoded))
 		assert.NoError(t, bf.Intersect(decoded))
+		assert.NoError(t, bf.Difference(decoded))
 		assert.NoError(t, bf.Reset())
 		assert.True(t, bf.IsEmpty())
 	})
@@ -709,11 +733,21 @@ func TestOperationsOnUnallocatedFilter(t *testing.T) {
 		assert.True(t, bf.QueryInt64(2))
 	})
 
-	t.Run("invert", func(t *testing.T) {
+	t.Run("difference with non-empty", func(t *testing.T) {
 		bf := newEmpty(t)
-		assert.NoError(t, bf.Invert())
-		assert.Equal(t, bf.Capacity(), bf.BitsUsed())
-		assert.True(t, bf.QueryInt64(1))
+		assert.NoError(t, bf.Difference(newWithItem(t)))
+		assert.True(t, bf.IsEmpty())
+		assert.False(t, bf.QueryInt64(1))
+	})
+
+	t.Run("non-empty difference with empty", func(t *testing.T) {
+		bf := newWithItem(t)
+		before, err := bf.ToCompactSlice()
+		assert.NoError(t, err)
+		assert.NoError(t, bf.Difference(newEmpty(t)))
+		after, err := bf.ToCompactSlice()
+		assert.NoError(t, err)
+		assert.Equal(t, before, after)
 	})
 }
 
@@ -734,11 +768,16 @@ func TestEmptyInput(t *testing.T) {
 	assert.True(t, bf.IsEmpty())
 
 	// Queries return false even when every bit is set.
-	assert.NoError(t, bf.Invert())
-	assert.False(t, bf.QueryString(""))
-	assert.False(t, bf.QuerySlice(nil))
-	assert.False(t, bf.QuerySlice([]byte{}))
-	assert.False(t, bf.QueryInt64Array(nil))
+	full, err := NewBloomFilterBySize(64, 5)
+	assert.NoError(t, err)
+	for i := int64(0); i < 1000; i++ {
+		assert.NoError(t, full.UpdateInt64(i))
+	}
+	assert.Equal(t, full.Capacity(), full.BitsUsed())
+	assert.False(t, full.QueryString(""))
+	assert.False(t, full.QuerySlice(nil))
+	assert.False(t, full.QuerySlice([]byte{}))
+	assert.False(t, full.QueryInt64Array(nil))
 }
 
 func TestDeserializeRejectsMismatchedNumBitsSet(t *testing.T) {

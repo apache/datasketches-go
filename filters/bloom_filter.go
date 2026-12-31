@@ -30,13 +30,17 @@ import (
 	"math/bits"
 	"unsafe"
 
-	"github.com/apache/datasketches-go/internal"
 	"github.com/cespare/xxhash/v2"
+
+	"github.com/apache/datasketches-go/internal"
 )
 
 // BloomFilter is a probabilistic data structure for set membership testing.
 // It provides constant-time updates and queries with a configurable false
 // positive rate. No false negatives are possible.
+//
+// A BloomFilter does no locking. Callers must synchronize access if any
+// goroutine modifies the filter while others use it.
 type BloomFilter interface {
 	// Update methods add items to the filter
 	UpdateUInt64(datum uint64) error
@@ -56,7 +60,7 @@ type BloomFilter interface {
 	QueryInt64Array(data []int64) bool
 	QueryFloat64Array(data []float64) bool
 
-	// QueryAndUpdate atomically queries and updates (test-and-set)
+	// QueryAndUpdate queries and updates in a single pass (test-and-set)
 	QueryAndUpdateUInt64(datum uint64) bool
 	QueryAndUpdateInt64(datum int64) bool
 	QueryAndUpdateString(datum string) bool
@@ -87,10 +91,17 @@ type BloomFilter interface {
 type bloomFilterImpl struct {
 	seed         uint64
 	numHashes    uint16
-	isDirty      bool
 	capacityBits uint64
-	numBitsSet   uint64
-	bitArray     []uint64
+	numBitsSet   uint64   // always the exact number of bits set in bitArray
+	bitArray     []uint64 // nil until the first bit is set, see ensureBitArray
+}
+
+// ensureBitArray allocates the bit array if the filter does not have one yet.
+// It must be called before setting any bit.
+func (bf *bloomFilterImpl) ensureBitArray() {
+	if bf.bitArray == nil {
+		bf.bitArray = make([]uint64, bf.capacityBits/64)
+	}
 }
 
 // IsEmpty returns true if no bits are set in the filter.
@@ -99,12 +110,7 @@ func (bf *bloomFilterImpl) IsEmpty() bool {
 }
 
 // BitsUsed returns the number of bits currently set to 1.
-// If the count is dirty, it will be recomputed.
 func (bf *bloomFilterImpl) BitsUsed() uint64 {
-	if bf.isDirty {
-		bf.numBitsSet = countBitsSet(bf.bitArray)
-		bf.isDirty = false
-	}
 	return bf.numBitsSet
 }
 
@@ -129,14 +135,15 @@ func (bf *bloomFilterImpl) Reset() error {
 		bf.bitArray[i] = 0
 	}
 	bf.numBitsSet = 0
-	bf.isDirty = false
 	return nil
 }
 
 // IsCompatible checks if two filters can be combined (union/intersection).
 // Filters are compatible if they have the same seed, hash count, and capacity.
+// A nil filter is not compatible with any filter.
 func (bf *bloomFilterImpl) IsCompatible(other BloomFilter) bool {
-	return bf.seed == other.Seed() &&
+	return other != nil &&
+		bf.seed == other.Seed() &&
 		bf.numHashes == other.NumHashes() &&
 		bf.capacityBits == other.Capacity()
 }
@@ -201,8 +208,8 @@ func (bf *bloomFilterImpl) getHashIndex(h0, h1 uint64, i uint16) uint64 {
 }
 
 // internalUpdate updates the filter with pre-computed hash values.
-// It keeps numBitsSet exact, so the cached count never becomes dirty.
 func (bf *bloomFilterImpl) internalUpdate(h0, h1 uint64) {
+	bf.ensureBitArray()
 	for i := uint16(1); i <= bf.numHashes; i++ {
 		idx := bf.getHashIndex(h0, h1, i)
 		if !getBit(bf.bitArray, idx) {
@@ -226,9 +233,10 @@ func (bf *bloomFilterImpl) internalQuery(h0, h1 uint64) bool {
 	return true
 }
 
-// internalQueryAndUpdate atomically queries and updates with pre-computed hash values.
+// internalQueryAndUpdate queries and updates with pre-computed hash values.
 // Returns true if the item was already present (all k bits were set).
 func (bf *bloomFilterImpl) internalQueryAndUpdate(h0, h1 uint64) bool {
+	bf.ensureBitArray()
 	valueExists := true
 	newBitsSet := uint64(0)
 	for i := uint16(1); i <= bf.numHashes; i++ {
@@ -267,7 +275,12 @@ func (bf *bloomFilterImpl) UpdateString(datum string) error {
 }
 
 // UpdateSlice adds a byte slice to the filter.
+// Nil or empty slices are ignored, as in C++. Java hashes an empty array instead.
 func (bf *bloomFilterImpl) UpdateSlice(datum []byte) error {
+	if len(datum) == 0 {
+		return nil
+	}
+
 	h0, h1 := bf.computeHashes(datum)
 	bf.internalUpdate(h0, h1)
 	return nil
@@ -281,7 +294,6 @@ func canonicalFloat64Bits(datum float64) uint64 {
 }
 
 // UpdateFloat64 adds a float64 value to the filter.
-// NaN values are canonicalized to match Java's Double.doubleToLongBits().
 func (bf *bloomFilterImpl) UpdateFloat64(datum float64) error {
 	bits := canonicalFloat64Bits(datum)
 
@@ -313,7 +325,12 @@ func (bf *bloomFilterImpl) QueryString(datum string) bool {
 }
 
 // QuerySlice tests if a byte slice might be in the filter.
+// Nil or empty slices always return false, as in C++.
 func (bf *bloomFilterImpl) QuerySlice(datum []byte) bool {
+	if len(datum) == 0 {
+		return false
+	}
+
 	h0, h1 := bf.computeHashes(datum)
 	return bf.internalQuery(h0, h1)
 }
@@ -327,20 +344,20 @@ func (bf *bloomFilterImpl) QueryFloat64(datum float64) bool {
 	return bf.internalQuery(h0, h1)
 }
 
-// QueryAndUpdateUInt64 atomically queries and updates for a uint64 value.
+// QueryAndUpdateUInt64 queries and updates for a uint64 value.
 // Returns true if the value was already present before the update.
 func (bf *bloomFilterImpl) QueryAndUpdateUInt64(datum uint64) bool {
 	h0, h1 := bf.computeHashesForLong(datum)
 	return bf.internalQueryAndUpdate(h0, h1)
 }
 
-// QueryAndUpdateInt64 atomically queries and updates for an int64 value.
+// QueryAndUpdateInt64 queries and updates for an int64 value.
 func (bf *bloomFilterImpl) QueryAndUpdateInt64(datum int64) bool {
 	h0, h1 := bf.computeHashesForLong(uint64(datum))
 	return bf.internalQueryAndUpdate(h0, h1)
 }
 
-// QueryAndUpdateString atomically queries and updates for a string.
+// QueryAndUpdateString queries and updates for a string.
 // Empty strings are ignored and return false.
 func (bf *bloomFilterImpl) QueryAndUpdateString(datum string) bool {
 	if datum == "" {
@@ -349,13 +366,18 @@ func (bf *bloomFilterImpl) QueryAndUpdateString(datum string) bool {
 	return bf.QueryAndUpdateSlice(unsafe.Slice(unsafe.StringData(datum), len(datum)))
 }
 
-// QueryAndUpdateSlice atomically queries and updates for a byte slice.
+// QueryAndUpdateSlice queries and updates for a byte slice.
+// Nil or empty slices are ignored and return false, as in C++.
 func (bf *bloomFilterImpl) QueryAndUpdateSlice(datum []byte) bool {
+	if len(datum) == 0 {
+		return false
+	}
+
 	h0, h1 := bf.computeHashes(datum)
 	return bf.internalQueryAndUpdate(h0, h1)
 }
 
-// QueryAndUpdateFloat64 atomically queries and updates for a float64 value.
+// QueryAndUpdateFloat64 queries and updates for a float64 value.
 func (bf *bloomFilterImpl) QueryAndUpdateFloat64(datum float64) bool {
 	bits := canonicalFloat64Bits(datum)
 
@@ -366,7 +388,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateFloat64(datum float64) bool {
 
 // UpdateInt64Array adds an array of int64 values to the filter.
 // The entire array is hashed as a single unit (not element-by-element).
-// Nil or empty arrays are ignored.
+// Nil or empty arrays are ignored, as in C++. Java hashes an empty array instead.
 func (bf *bloomFilterImpl) UpdateInt64Array(data []int64) error {
 	if len(data) == 0 {
 		return nil
@@ -441,7 +463,7 @@ func (bf *bloomFilterImpl) QueryFloat64Array(data []float64) bool {
 	return bf.internalQuery(h0, h1)
 }
 
-// QueryAndUpdateInt64Array atomically queries and updates for an int64 array.
+// QueryAndUpdateInt64Array queries and updates for an int64 array.
 // Returns true if the array was already present before the update.
 func (bf *bloomFilterImpl) QueryAndUpdateInt64Array(data []int64) bool {
 	if len(data) == 0 {
@@ -458,7 +480,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateInt64Array(data []int64) bool {
 	return bf.internalQueryAndUpdate(h0, h1)
 }
 
-// QueryAndUpdateFloat64Array atomically queries and updates for a float64 array.
+// QueryAndUpdateFloat64Array queries and updates for a float64 array.
 // Returns true if the array was already present before the update.
 // Each element is canonicalized as in QueryAndUpdateFloat64.
 func (bf *bloomFilterImpl) QueryAndUpdateFloat64Array(data []float64) bool {
@@ -487,8 +509,11 @@ func (bf *bloomFilterImpl) Union(other BloomFilter) error {
 	if !ok {
 		return fmt.Errorf("cannot union with non-standard bloom filter implementation")
 	}
+	if otherImpl.IsEmpty() {
+		return nil
+	}
+	bf.ensureBitArray()
 	bf.numBitsSet = unionWith(bf.bitArray, otherImpl.bitArray)
-	bf.isDirty = false
 	return nil
 }
 
@@ -502,16 +527,21 @@ func (bf *bloomFilterImpl) Intersect(other BloomFilter) error {
 	if !ok {
 		return fmt.Errorf("cannot intersect with non-standard bloom filter implementation")
 	}
+	if bf.IsEmpty() {
+		return nil
+	}
+	if otherImpl.IsEmpty() {
+		return bf.Reset()
+	}
 	bf.numBitsSet = intersect(bf.bitArray, otherImpl.bitArray)
-	bf.isDirty = false
 	return nil
 }
 
 // Invert flips all bits in the filter.
 // This inverts the notion of membership.
 func (bf *bloomFilterImpl) Invert() error {
+	bf.ensureBitArray()
 	bf.numBitsSet = invert(bf.bitArray)
-	bf.isDirty = false
 	return nil
 }
 
@@ -543,7 +573,7 @@ func (bf *bloomFilterImpl) ToCompactSlice() ([]byte, error) {
 	insertFlags(bytes, flags)
 	insertNumHashes(bytes, bf.numHashes)
 	insertSeed(bytes, bf.seed)
-	insertBitArrayLength(bytes, uint32(len(bf.bitArray)))
+	insertBitArrayLength(bytes, uint32(bf.capacityBits/64))
 
 	if !isEmpty {
 		bitsUsed := bf.BitsUsed()

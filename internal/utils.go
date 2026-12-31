@@ -53,7 +53,9 @@ func PutShortLE(array []byte, offset int, value int) {
 	array[offset+1] = byte(value >> 8)
 }
 
-// CanonicalDouble canonicalizes double values for Java compatibility
+// CanonicalDouble returns the bits of value, with -0.0 converted to 0.0 and every
+// NaN to a single one. Only the NaN conversion matches Java's
+// Double.doubleToLongBits(), which keeps -0.0 distinct from 0.0.
 func CanonicalDouble(value float64) int64 {
 	if value == 0.0 {
 		value = 0.0 // canonicalize -0.0 to 0.0

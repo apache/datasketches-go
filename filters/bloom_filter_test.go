@@ -850,3 +850,31 @@ func TestNegativeQueries(t *testing.T) {
 	found := bf.QueryInt64(-1)
 	t.Logf("Item -1 found: %v (false positive)", found)
 }
+
+// The Float64Array methods must canonicalize each element the same way the
+// scalar Float64 methods do: -0.0 and +0.0 are the same item, and all NaN
+// forms are the same item. Otherwise an inserted array can query as absent.
+func TestBloomFilterFloat64ArrayCanonicalization(t *testing.T) {
+	negZero := math.Copysign(0, -1)
+	nonCanonicalNaN := math.Float64frombits(0xfff8000000000001)
+
+	bf, err := NewBloomFilterBySize(1024, 7)
+	assert.NoError(t, err)
+	assert.NoError(t, bf.UpdateFloat64Array([]float64{negZero, 1.5}))
+	assert.True(t, bf.QueryFloat64Array([]float64{0, 1.5}),
+		"array inserted with -0.0 should be found when querying +0.0")
+	assert.True(t, bf.QueryAndUpdateFloat64Array([]float64{0, 1.5}))
+
+	bf2, err := NewBloomFilterBySize(1024, 7)
+	assert.NoError(t, err)
+	assert.NoError(t, bf2.UpdateFloat64Array([]float64{0, 1.5}))
+	assert.True(t, bf2.QueryFloat64Array([]float64{negZero, 1.5}),
+		"array inserted with +0.0 should be found when querying -0.0")
+
+	bf3, err := NewBloomFilterBySize(1024, 7)
+	assert.NoError(t, err)
+	assert.NoError(t, bf3.UpdateFloat64Array([]float64{nonCanonicalNaN}))
+	assert.True(t, bf3.QueryFloat64Array([]float64{math.NaN()}),
+		"array inserted with a non-canonical NaN should be found when querying NaN")
+	assert.True(t, bf3.QueryAndUpdateFloat64Array([]float64{math.NaN()}))
+}

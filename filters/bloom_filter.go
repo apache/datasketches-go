@@ -27,10 +27,10 @@ package filters
 import (
 	"encoding/binary"
 	"fmt"
-	"math"
 	"math/bits"
 	"unsafe"
 
+	"github.com/apache/datasketches-go/internal"
 	"github.com/cespare/xxhash/v2"
 )
 
@@ -273,25 +273,17 @@ func (bf *bloomFilterImpl) UpdateSlice(datum []byte) error {
 	return nil
 }
 
+// canonicalFloat64Bits returns the bits hashed for a float64 value: -0.0 is
+// canonicalized to +0.0 and all NaN forms to the canonical NaN bits
+// 0x7ff8000000000000, matching the C++ implementation.
+func canonicalFloat64Bits(datum float64) uint64 {
+	return uint64(internal.CanonicalDouble(datum))
+}
+
 // UpdateFloat64 adds a float64 value to the filter.
 // NaN values are canonicalized to match Java's Double.doubleToLongBits().
 func (bf *bloomFilterImpl) UpdateFloat64(datum float64) error {
-	var bits uint64
-	if datum == 0.0 {
-		// Canonicalize -0.0 to 0.0
-		bits = 0
-	} else if math.IsNaN(datum) {
-		// Use Java's canonical NaN: 0x7ff8000000000000
-		bits = 0x7ff8000000000000
-	} else if math.IsInf(datum, 1) {
-		// Positive infinity
-		bits = 0x7ff0000000000000
-	} else if math.IsInf(datum, -1) {
-		// Negative infinity
-		bits = 0xfff0000000000000
-	} else {
-		bits = math.Float64bits(datum)
-	}
+	bits := canonicalFloat64Bits(datum)
 
 	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
 	h0, h1 := bf.computeHashesForLong(bits)
@@ -328,22 +320,7 @@ func (bf *bloomFilterImpl) QuerySlice(datum []byte) bool {
 
 // QueryFloat64 tests if a float64 value might be in the filter.
 func (bf *bloomFilterImpl) QueryFloat64(datum float64) bool {
-	var bits uint64
-	if datum == 0.0 {
-		// Canonicalize -0.0 to 0.0
-		bits = 0
-	} else if math.IsNaN(datum) {
-		// Use Java's canonical NaN: 0x7ff8000000000000
-		bits = 0x7ff8000000000000
-	} else if math.IsInf(datum, 1) {
-		// Positive infinity
-		bits = 0x7ff0000000000000
-	} else if math.IsInf(datum, -1) {
-		// Negative infinity
-		bits = 0xfff0000000000000
-	} else {
-		bits = math.Float64bits(datum)
-	}
+	bits := canonicalFloat64Bits(datum)
 
 	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
 	h0, h1 := bf.computeHashesForLong(bits)
@@ -380,22 +357,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateSlice(datum []byte) bool {
 
 // QueryAndUpdateFloat64 atomically queries and updates for a float64 value.
 func (bf *bloomFilterImpl) QueryAndUpdateFloat64(datum float64) bool {
-	var bits uint64
-	if datum == 0.0 {
-		// Canonicalize -0.0 to 0.0
-		bits = 0
-	} else if math.IsNaN(datum) {
-		// Use Java's canonical NaN: 0x7ff8000000000000
-		bits = 0x7ff8000000000000
-	} else if math.IsInf(datum, 1) {
-		// Positive infinity
-		bits = 0x7ff0000000000000
-	} else if math.IsInf(datum, -1) {
-		// Negative infinity
-		bits = 0xfff0000000000000
-	} else {
-		bits = math.Float64bits(datum)
-	}
+	bits := canonicalFloat64Bits(datum)
 
 	// XXH64 of the 8 little-endian bytes is exactly hashLongOptimized(bits, seed).
 	h0, h1 := bf.computeHashesForLong(bits)
@@ -423,6 +385,8 @@ func (bf *bloomFilterImpl) UpdateInt64Array(data []int64) error {
 
 // UpdateFloat64Array adds an array of float64 values to the filter.
 // The entire array is hashed as a single unit (not element-by-element).
+// Each element is canonicalized as in UpdateFloat64: -0.0 becomes +0.0 and
+// all NaN forms become the canonical NaN bits.
 // Nil or empty arrays are ignored.
 func (bf *bloomFilterImpl) UpdateFloat64Array(data []float64) error {
 	if len(data) == 0 {
@@ -432,7 +396,7 @@ func (bf *bloomFilterImpl) UpdateFloat64Array(data []float64) error {
 	// Convert array to bytes (little-endian)
 	bytes := make([]byte, len(data)*8)
 	for i, val := range data {
-		bits := math.Float64bits(val)
+		bits := canonicalFloat64Bits(val)
 		binary.LittleEndian.PutUint64(bytes[i*8:], bits)
 	}
 
@@ -460,6 +424,7 @@ func (bf *bloomFilterImpl) QueryInt64Array(data []int64) bool {
 
 // QueryFloat64Array tests if an array of float64 values might be in the filter.
 // The entire array is hashed as a single unit.
+// Each element is canonicalized as in QueryFloat64.
 func (bf *bloomFilterImpl) QueryFloat64Array(data []float64) bool {
 	if len(data) == 0 {
 		return false
@@ -468,7 +433,7 @@ func (bf *bloomFilterImpl) QueryFloat64Array(data []float64) bool {
 	// Convert array to bytes (little-endian)
 	bytes := make([]byte, len(data)*8)
 	for i, val := range data {
-		bits := math.Float64bits(val)
+		bits := canonicalFloat64Bits(val)
 		binary.LittleEndian.PutUint64(bytes[i*8:], bits)
 	}
 
@@ -495,6 +460,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateInt64Array(data []int64) bool {
 
 // QueryAndUpdateFloat64Array atomically queries and updates for a float64 array.
 // Returns true if the array was already present before the update.
+// Each element is canonicalized as in QueryAndUpdateFloat64.
 func (bf *bloomFilterImpl) QueryAndUpdateFloat64Array(data []float64) bool {
 	if len(data) == 0 {
 		return false
@@ -503,7 +469,7 @@ func (bf *bloomFilterImpl) QueryAndUpdateFloat64Array(data []float64) bool {
 	// Convert array to bytes (little-endian)
 	bytes := make([]byte, len(data)*8)
 	for i, val := range data {
-		bits := math.Float64bits(val)
+		bits := canonicalFloat64Bits(val)
 		binary.LittleEndian.PutUint64(bytes[i*8:], bits)
 	}
 

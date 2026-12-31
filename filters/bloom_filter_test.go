@@ -426,6 +426,44 @@ func TestSuggestFunctions(t *testing.T) {
 	assert.InDelta(t, 7, hashes2, 1)
 }
 
+func TestLoadFactor(t *testing.T) {
+	bf, err := NewBloomFilterBySize(64, 5)
+	assert.NoError(t, err)
+	assert.Equal(t, 0.0, bf.LoadFactor())
+
+	assert.NoError(t, bf.UpdateInt64(1))
+	assert.Equal(t, float64(bf.BitsUsed())/64, bf.LoadFactor())
+
+	for i := int64(0); i < 1000; i++ {
+		assert.NoError(t, bf.UpdateInt64(i))
+	}
+	assert.Equal(t, 1.0, bf.LoadFactor())
+
+	assert.NoError(t, bf.Reset())
+	assert.Equal(t, 0.0, bf.LoadFactor())
+}
+
+func TestSerializedSizeBytes(t *testing.T) {
+	assertSize := func(t *testing.T, expected int, bf BloomFilter) {
+		t.Helper()
+		assert.Equal(t, expected, bf.SerializedSizeBytes())
+		image, err := bf.ToCompactSlice()
+		assert.NoError(t, err)
+		assert.Len(t, image, expected)
+	}
+
+	bf, err := NewBloomFilterBySize(1000, 5) // rounded up to 1024 bits
+	assert.NoError(t, err)
+	assertSize(t, 24, bf)
+
+	assert.NoError(t, bf.UpdateInt64(1))
+	assertSize(t, 32+1024/8, bf)
+
+	// Size depends on whether the filter is empty, not on whether it has a bit array.
+	assert.NoError(t, bf.Reset())
+	assertSize(t, 24, bf)
+}
+
 func TestCapacityRounding(t *testing.T) {
 	// Test that capacity is always rounded to multiple of 64
 	testCases := []struct {

@@ -28,6 +28,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"strings"
 	"unsafe"
 
 	"github.com/cespare/xxhash/v2"
@@ -79,10 +80,13 @@ type BloomFilter interface {
 	IsEmpty() bool
 	BitsUsed() uint64
 	Capacity() uint64
+	LoadFactor() float64
 	NumHashes() uint16
 	Seed() uint64
+	String() string
 
 	// Serialization
+	SerializedSizeBytes() int
 	ToCompactSlice() ([]byte, error)
 	Reset() error
 }
@@ -117,6 +121,11 @@ func (bf *bloomFilterImpl) BitsUsed() uint64 {
 // Capacity returns the total number of bits in the filter.
 func (bf *bloomFilterImpl) Capacity() uint64 {
 	return bf.capacityBits
+}
+
+// LoadFactor returns the fraction of bits set to 1, between 0 and 1.
+func (bf *bloomFilterImpl) LoadFactor() float64 {
+	return float64(bf.numBitsSet) / float64(bf.capacityBits)
 }
 
 // NumHashes returns the number of hash functions used.
@@ -545,17 +554,32 @@ func (bf *bloomFilterImpl) Invert() error {
 	return nil
 }
 
+// String returns a human-readable summary of the filter, without its bit array.
+func (bf *bloomFilterImpl) String() string {
+	var sb strings.Builder
+	sb.WriteString("### BloomFilter SUMMARY:\n")
+	fmt.Fprintf(&sb, "   Num bits       : %d\n", bf.capacityBits)
+	fmt.Fprintf(&sb, "   Num hashes     : %d\n", bf.numHashes)
+	fmt.Fprintf(&sb, "   Seed           : %d\n", bf.seed)
+	fmt.Fprintf(&sb, "   Bits used      : %d\n", bf.numBitsSet)
+	fmt.Fprintf(&sb, "   Pct filled     : %.3f%%\n", bf.LoadFactor()*100)
+	sb.WriteString("### END SKETCH SUMMARY\n")
+	return sb.String()
+}
+
+// SerializedSizeBytes returns the number of bytes ToCompactSlice returns for the
+// current filter.
+func (bf *bloomFilterImpl) SerializedSizeBytes() int {
+	if bf.IsEmpty() {
+		return preambleEmptyBytes
+	}
+	return preambleBytes + len(bf.bitArray)*8
+}
+
 // ToCompactSlice serializes the filter to a byte slice.
 func (bf *bloomFilterImpl) ToCompactSlice() ([]byte, error) {
 	isEmpty := bf.IsEmpty()
-	var size int
-	if isEmpty {
-		size = preambleEmptyBytes
-	} else {
-		size = preambleBytes + len(bf.bitArray)*8
-	}
-
-	bytes := make([]byte, size)
+	bytes := make([]byte, bf.SerializedSizeBytes())
 
 	// Write preamble
 	if isEmpty {

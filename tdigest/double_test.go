@@ -1319,3 +1319,59 @@ func TestDouble_All(t *testing.T) {
 		assert.Equal(t, 1, count)
 	})
 }
+
+func TestDouble_ExtremeValuesStayFinite(t *testing.T) {
+	// Finite extremes are accepted by Update, so centroid means and
+	// quantiles must stay finite and within [min, max] even when a cluster
+	// merges opposite-sign extremes.
+	for _, k := range []uint16{10, 50, 200} {
+		for _, n := range []int{10, 100, 1000} {
+			sk, err := NewDouble(k)
+			assert.NoError(t, err)
+			for i := 0; i < n; i++ {
+				assert.NoError(t, sk.Update(-math.MaxFloat64))
+				assert.NoError(t, sk.Update(math.MaxFloat64))
+			}
+			for _, rank := range []float64{0, 0.25, 0.5, 0.75, 1} {
+				q, err := sk.Quantile(rank)
+				assert.NoError(t, err)
+				assert.False(t, math.IsNaN(q), "k=%d n=%d rank=%v", k, n, rank)
+				assert.False(t, math.IsInf(q, 0), "k=%d n=%d rank=%v", k, n, rank)
+				assert.GreaterOrEqual(t, q, -math.MaxFloat64)
+				assert.LessOrEqual(t, q, math.MaxFloat64)
+			}
+			for c := range sk.All() {
+				assert.False(t, math.IsNaN(c.Mean), "k=%d n=%d", k, n)
+				assert.False(t, math.IsInf(c.Mean, 0), "k=%d n=%d", k, n)
+			}
+		}
+	}
+
+	// Merging two sketches holding opposite extremes must not produce a
+	// NaN centroid either.
+	left, err := NewDouble(10)
+	assert.NoError(t, err)
+	right, err := NewDouble(10)
+	assert.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		assert.NoError(t, left.Update(-math.MaxFloat64))
+		assert.NoError(t, right.Update(math.MaxFloat64))
+	}
+	assert.NoError(t, left.Merge(right))
+	q, err := left.Quantile(0.5)
+	assert.NoError(t, err)
+	assert.False(t, math.IsNaN(q))
+	assert.False(t, math.IsInf(q, 0))
+	for c := range left.All() {
+		assert.False(t, math.IsNaN(c.Mean))
+		assert.False(t, math.IsInf(c.Mean, 0))
+	}
+}
+
+func TestWeightedAverageExtremes(t *testing.T) {
+	assert.Equal(t, 0.0, weightedAverage(-math.MaxFloat64, 1, math.MaxFloat64, 1))
+	assert.Equal(t, 0.0, weightedAverage(-math.MaxFloat64, 66, math.MaxFloat64, 66))
+	assert.Equal(t, math.MaxFloat64, weightedAverage(math.MaxFloat64, 3, math.MaxFloat64, 5))
+	assert.Equal(t, -3*math.MaxFloat64/4, weightedAverage(-math.MaxFloat64, 3, 0, 1))
+	assert.InDelta(t, 2.5, weightedAverage(0, 1, 10, 1.0/3.0), 1e-15)
+}

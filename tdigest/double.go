@@ -75,8 +75,8 @@ type doublePrecisionCentroid struct {
 }
 
 func (c *doublePrecisionCentroid) add(other doublePrecisionCentroid) {
+	c.mean = weightedAverage(c.mean, float64(c.weight), other.mean, float64(other.weight))
 	c.weight += other.weight
-	c.mean += (other.mean - c.mean) * float64(other.weight) / float64(c.weight)
 }
 
 // scaleFunction is equivalent of K_2 (default) in the Java implementation mentioned below
@@ -430,7 +430,8 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 
 	firstWeight := float64(d.centroids[0].weight)
 	if firstWeight > 1 && weight < firstWeight/2.0 {
-		return d.min + (weight-1.0)/(firstWeight/2.0-1.0)*(d.centroids[0].mean-d.min), nil
+		fraction := (weight - 1.0) / (firstWeight/2.0 - 1.0)
+		return weightedAverage(d.min, 1.0-fraction, d.centroids[0].mean, fraction), nil
 	}
 
 	lastWeight := float64(d.centroids[len(d.centroids)-1].weight)
@@ -440,7 +441,8 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 		if lastWeight == 2 {
 			return d.max, nil
 		}
-		return d.max - (float64(d.centroidsWeight)-float64(weight)-1.0)/(lastWeight/2.0-1.0)*(d.max-d.centroids[len(d.centroids)-1].mean), nil
+		fraction := (float64(d.centroidsWeight) - float64(weight) - 1.0) / (lastWeight/2.0 - 1.0)
+		return weightedAverage(d.max, 1.0-fraction, d.centroids[len(d.centroids)-1].mean, fraction), nil
 	}
 
 	// interpolate between extremes
@@ -625,6 +627,16 @@ func (d *Double) isSingleValue() bool {
 	return d.TotalWeight() == 1
 }
 
+// weightedAverage returns (x1*w1 + x2*w2) / (w1 + w2) without overflowing
+// for finite extremes: the raw products overflow when |x| is near
+// math.MaxFloat64 and the weight exceeds 1, and x2-x1 overflows for
+// opposite-sign extremes. Weight fractions keep every term within the
+// endpoint range; the clamp absorbs any last-bit rounding past an endpoint.
 func weightedAverage(x1, w1, x2, w2 float64) float64 {
-	return (x1*w1 + x2*w2) / (w1 + w2)
+	if x1 == x2 {
+		return x1
+	}
+	fraction := w2 / (w1 + w2)
+	result := x1*(1.0-fraction) + x2*fraction
+	return min(max(result, min(x1, x2)), max(x1, x2))
 }

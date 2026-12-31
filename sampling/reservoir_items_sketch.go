@@ -438,6 +438,10 @@ func NewReservoirItemsSketchFromSlice[T any](data []byte, serde common.ItemSketc
 	isEmpty := (flags & flagEmpty) != 0
 	n := 0
 	if !isEmpty {
+		// A non-empty sketch has a full preamble; n occupies the second long.
+		if len(data) < internal.FamilyEnum.ReservoirItems.MaxPreLongs*8 {
+			return nil, errors.New("data too short for non-empty sketch")
+		}
 		n = int(binary.LittleEndian.Uint64(data[8:]))
 	}
 

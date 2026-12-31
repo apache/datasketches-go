@@ -378,3 +378,21 @@ func TestReservoirItemsSketchDeserializationErrors(t *testing.T) {
 		assert.Contains(t, err.Error(), "preamble")
 	})
 }
+
+func TestReservoirItemsSketchFromSliceTruncated(t *testing.T) {
+	sketch, err := NewReservoirItemsSketch[string](10)
+	assert.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		assert.NoError(t, sketch.Update(fmt.Sprint(i)))
+	}
+	data, err := sketch.ToSlice(common.ItemSketchStringSerDe{})
+	assert.NoError(t, err)
+	assert.Greater(t, len(data), 16)
+
+	// Every truncation must return an error, not panic. Lengths 8-15 cut
+	// into the second preamble long that holds n.
+	for length := 0; length < len(data); length++ {
+		_, err := NewReservoirItemsSketchFromSlice[string](data[:length], common.ItemSketchStringSerDe{})
+		assert.Error(t, err, "truncated to %d bytes", length)
+	}
+}

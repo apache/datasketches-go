@@ -19,8 +19,11 @@ package tuple
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"testing"
 
@@ -601,4 +604,140 @@ func TestArrayOfNumbersSketchDecoderErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+type customFloat64 float64
+
+func TestDecodeArrayOfNumbersCompactSketch_MatchesStreamDecoder(t *testing.T) {
+	t.Run("int8", testDecodeArrayOfNumbersMatchesStreamDecoder[int8])
+	t.Run("uint32", testDecodeArrayOfNumbersMatchesStreamDecoder[uint32])
+	t.Run("float64", testDecodeArrayOfNumbersMatchesStreamDecoder[float64])
+	t.Run("custom float64", testDecodeArrayOfNumbersMatchesStreamDecoder[customFloat64])
+}
+
+func testDecodeArrayOfNumbersMatchesStreamDecoder[V Number](t *testing.T) {
+	testCases := []struct {
+		name string
+		n    int
+		opts []UpdateSketchOptionFunc
+	}{
+		{name: "empty", n: 0},
+		{name: "single entry", n: 1},
+		{name: "exact", n: 10},
+		{name: "estimation", n: 1000, opts: []UpdateSketchOptionFunc{WithUpdateSketchLgK(5)}},
+		{name: "non-empty no entries", n: 1, opts: []UpdateSketchOptionFunc{WithUpdateSketchP(0.01)}},
+	}
+	for _, tc := range testCases {
+		sketch, err := NewArrayOfNumbersUpdateSketch[V](2, tc.opts...)
+		assert.NoError(t, err)
+		for i := 0; i < tc.n; i++ {
+			assertUpdate(t, sketch.UpdateInt64(int64(i), []V{V(i % 100), V(i % 50)}))
+		}
+		compact, err := sketch.Compact(true)
+		assert.NoError(t, err)
+
+		var buf bytes.Buffer
+		encoder := NewArrayOfNumbersSketchEncoder[V](&buf)
+		assert.NoError(t, encoder.Encode(compact))
+		data := buf.Bytes()
+		decoder := NewArrayOfNumbersSketchDecoderDecoder[V](theta.DefaultSeed)
+
+		t.Run(tc.name+"/valid", func(t *testing.T) {
+			expected, err := decoder.Decode(bytes.NewReader(data))
+			assert.NoError(t, err)
+			decoded, err := DecodeArrayOfNumbersCompactSketch[V](data, theta.DefaultSeed)
+			assert.NoError(t, err)
+			assert.Equal(t, expected, decoded)
+		})
+
+		t.Run(tc.name+"/trailing bytes", func(t *testing.T) {
+			expected, err := decoder.Decode(bytes.NewReader(data))
+			assert.NoError(t, err)
+			decoded, err := DecodeArrayOfNumbersCompactSketch[V](append(bytes.Clone(data), 1, 2, 3), theta.DefaultSeed)
+			assert.NoError(t, err)
+			assert.Equal(t, expected, decoded)
+		})
+
+		t.Run(tc.name+"/truncated", func(t *testing.T) {
+			for n := range data {
+				expectedBytes := len(data)
+				switch {
+				case n < 8:
+					expectedBytes = 8
+				case n < 16:
+					expectedBytes = 16
+				case n < 24:
+					expectedBytes = 24
+				}
+				_, err := DecodeArrayOfNumbersCompactSketch[V](data[:n], theta.DefaultSeed)
+				assert.EqualError(t, err, fmt.Sprintf("at least %d bytes expected, actual %d", expectedBytes, n))
+			}
+		})
+
+		t.Run(tc.name+"/modified header", func(t *testing.T) {
+			for i := 0; i < 16; i++ {
+				for v := 0; v < 256; v++ {
+					modified := bytes.Clone(data)
+					modified[i] = byte(v)
+					expected, expectedErr := decoder.Decode(bytes.NewReader(modified))
+					decoded, err := DecodeArrayOfNumbersCompactSketch[V](modified, theta.DefaultSeed)
+					if errors.Is(expectedErr, io.EOF) || errors.Is(expectedErr, io.ErrUnexpectedEOF) {
+						assert.ErrorContains(t, err, "bytes expected, actual", "byte %d set to %d", i, v)
+						continue
+					}
+					assert.Equal(t, expectedErr, err, "byte %d set to %d", i, v)
+					assert.Equal(t, expected, decoded, "byte %d set to %d", i, v)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeArrayOfNumbersCompactSketch_NumEntriesValidation(t *testing.T) {
+	const (
+		n               = 10
+		numValues       = 2
+		numEntriesStart = 16
+		entriesStart    = 24
+		entrySize       = 8 + numValues*8
+	)
+	sketch, err := NewArrayOfNumbersUpdateSketch[float64](numValues)
+	assert.NoError(t, err)
+	for i := 0; i < n; i++ {
+		assert.NoError(t, sketch.UpdateInt64(int64(i), []float64{1, 2}))
+	}
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	var buf bytes.Buffer
+	encoder := NewArrayOfNumbersSketchEncoder[float64](&buf)
+	assert.NoError(t, encoder.Encode(compact))
+	data := buf.Bytes()
+	assert.Len(t, data, entriesStart+n*entrySize)
+
+	for _, numEntries := range []uint32{n + 1, 1000, math.MaxInt32, math.MaxUint32} {
+		t.Run(fmt.Sprint(numEntries), func(t *testing.T) {
+			modified := bytes.Clone(data)
+			binary.LittleEndian.PutUint32(modified[numEntriesStart:], numEntries)
+			_, err := DecodeArrayOfNumbersCompactSketch[float64](modified, theta.DefaultSeed)
+			assert.EqualError(t, err, fmt.Sprintf(
+				"at least %d bytes expected, actual %d", entriesStart+uint64(numEntries)*entrySize, len(data),
+			))
+		})
+	}
+}
+
+func TestDecodeArrayOfNumbersCompactSketch_EmptyGenericSketch(t *testing.T) {
+	sketch, err := NewUpdateSketch[*int32Summary, int32](newInt32Summary)
+	assert.NoError(t, err)
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	var buf bytes.Buffer
+	encoder := NewEncoder[*int32Summary](&buf, int32SummaryWriter)
+	assert.NoError(t, encoder.Encode(compact))
+	assert.Len(t, buf.Bytes(), 8)
+
+	_, err = DecodeArrayOfNumbersCompactSketch[float64](buf.Bytes(), theta.DefaultSeed)
+	assert.ErrorContains(t, err, "serial version mismatch")
 }

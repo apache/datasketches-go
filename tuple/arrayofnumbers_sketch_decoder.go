@@ -18,7 +18,6 @@
 package tuple
 
 import (
-	"bytes"
 	"encoding/binary"
 	"io"
 
@@ -89,27 +88,11 @@ func (dec *ArrayOfNumbersSketchDecoder[V]) Decode(r io.Reader) (*ArrayOfNumbersC
 		return nil, err
 	}
 
-	if err := theta.CheckSerialVersionEqual(serialVersion, ArrayOfNumbersSketchSerialVersion); err != nil {
-		return nil, err
-	}
-
-	if err := theta.CheckSketchFamilyEqual(family, uint8(internal.FamilyEnum.Tuple.Id)); err != nil {
-		return nil, err
-	}
-
-	if err := theta.CheckSketchTypeEqual(sketchType, uint8(SketchTypeArrayOfNumbers)); err != nil {
-		return nil, err
-	}
-
 	hasEntries := (flags & (1 << arrayOfNumbersSketchFlagHasEntries)) != 0
-	if hasEntries {
-		expectedSeedHash, err := internal.ComputeSeedHash(int64(dec.seed))
-		if err != nil {
-			return nil, err
-		}
-		if err := theta.CheckSeedHashEqual(seedHash, uint16(expectedSeedHash)); err != nil {
-			return nil, err
-		}
+	if err := validateArrayOfNumbersCompactSketchHeader(
+		serialVersion, family, sketchType, seedHash, hasEntries, dec.seed,
+	); err != nil {
+		return nil, err
 	}
 
 	var thetaVal uint64
@@ -161,8 +144,96 @@ func (dec *ArrayOfNumbersSketchDecoder[V]) Decode(r io.Reader) (*ArrayOfNumbersC
 	), nil
 }
 
+func validateArrayOfNumbersCompactSketchHeader(
+	serialVersion, family, sketchType uint8, seedHash uint16, hasEntries bool, seed uint64,
+) error {
+	if err := theta.CheckSerialVersionEqual(serialVersion, ArrayOfNumbersSketchSerialVersion); err != nil {
+		return err
+	}
+
+	if err := theta.CheckSketchFamilyEqual(family, uint8(internal.FamilyEnum.Tuple.Id)); err != nil {
+		return err
+	}
+
+	if err := theta.CheckSketchTypeEqual(sketchType, uint8(SketchTypeArrayOfNumbers)); err != nil {
+		return err
+	}
+
+	if !hasEntries {
+		return nil
+	}
+	expectedSeedHash, err := internal.ComputeSeedHash(int64(seed))
+	if err != nil {
+		return err
+	}
+	return theta.CheckSeedHashEqual(seedHash, uint16(expectedSeedHash))
+}
+
 // DecodeArrayOfNumbersCompactSketch reconstructs an ArrayOfNumbersCompactSketch from a byte slice using a specified seed.
 func DecodeArrayOfNumbersCompactSketch[V Number](b []byte, seed uint64) (*ArrayOfNumbersCompactSketch[V], error) {
-	decoder := NewArrayOfNumbersSketchDecoderDecoder[V](seed)
-	return decoder.Decode(bytes.NewReader(b))
+	if err := validateMemorySize(b, 8); err != nil {
+		return nil, err
+	}
+	serialVersion, family, sketchType, flags, numberOfValuesInSummary := b[1], b[2], b[3], b[4], b[5]
+	seedHash := binary.LittleEndian.Uint16(b[6:])
+
+	hasEntries := (flags & (1 << arrayOfNumbersSketchFlagHasEntries)) != 0
+	if err := validateArrayOfNumbersCompactSketchHeader(
+		serialVersion, family, sketchType, seedHash, hasEntries, seed,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := validateMemorySize(b, 16); err != nil {
+		return nil, err
+	}
+	thetaVal := binary.LittleEndian.Uint64(b[8:])
+
+	var entries []entry[*ArrayOfNumbersSummary[V]]
+	if hasEntries {
+		var err error
+		entries, err = decodeArrayOfNumbersEntriesFromBytes[V](b, numberOfValuesInSummary)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	isEmpty := (flags & (1 << arrayOfNumbersSketchFlagIsEmpty)) != 0
+	isOrdered := (flags & (1 << arrayOfNumbersSketchFlagIsOrdered)) != 0
+
+	return newArrayOfNumbersCompactSketch[V](
+		isEmpty, isOrdered, seedHash, thetaVal, entries, numberOfValuesInSummary,
+	), nil
+}
+
+func decodeArrayOfNumbersEntriesFromBytes[V Number](
+	b []byte, numberOfValuesInSummary uint8,
+) ([]entry[*ArrayOfNumbersSummary[V]], error) {
+	if err := validateMemorySize(b, 24); err != nil {
+		return nil, err
+	}
+	numEntries := binary.LittleEndian.Uint32(b[16:])
+
+	var zero V
+	summarySize := int(numberOfValuesInSummary) * binary.Size(zero)
+	if err := validateMemorySize(b, 24+uint64(numEntries)*uint64(8+summarySize)); err != nil {
+		return nil, err
+	}
+
+	hashes := b[24:]
+	summaries := hashes[int(numEntries)*8:]
+	entries := make([]entry[*ArrayOfNumbersSummary[V]], numEntries)
+	for i := range entries {
+		values := make([]V, numberOfValuesInSummary)
+		summary := summaries[i*summarySize : (i+1)*summarySize]
+		if _, err := binary.Decode(summary, binary.LittleEndian, values); err != nil {
+			return nil, err
+		}
+
+		entries[i] = entry[*ArrayOfNumbersSummary[V]]{
+			Hash:    binary.LittleEndian.Uint64(hashes[i*8:]),
+			Summary: newArrayOfNumbersSummaryFromValues[V](values, numberOfValuesInSummary),
+		}
+	}
+	return entries, nil
 }

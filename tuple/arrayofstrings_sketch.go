@@ -31,6 +31,8 @@ import (
 
 var (
 	ErrTooManyStrings = errors.New("string slice length must be <= 127")
+
+	errTotalBytesMismatch = errors.New("total bytes mismatch, possibly corrupted input sketch")
 )
 
 const (
@@ -249,13 +251,25 @@ func readStrings(r io.Reader) ([]string, error) {
 	if numNodes > maxStringSliceLength {
 		return nil, ErrTooManyStrings
 	}
+	if totalBytes < 5 {
+		return nil, errTotalBytesMismatch
+	}
+	remaining := totalBytes - 5
 
 	values := make([]string, 0, numNodes)
 	for i := uint8(0); i < numNodes; i++ {
+		if remaining < 4 {
+			return nil, errTotalBytesMismatch
+		}
 		var length uint32
 		if err := binary.Read(r, binary.LittleEndian, &length); err != nil {
 			return nil, err
 		}
+		remaining -= 4
+		if length > remaining {
+			return nil, errTotalBytesMismatch
+		}
+		remaining -= length
 
 		bytes := make([]byte, length)
 		if _, err := io.ReadFull(r, bytes); err != nil {
@@ -263,6 +277,9 @@ func readStrings(r io.Reader) ([]string, error) {
 		}
 
 		values = append(values, string(bytes))
+	}
+	if remaining != 0 {
+		return nil, errTotalBytesMismatch
 	}
 
 	return values, nil

@@ -473,6 +473,59 @@ func TestVarOptItemsSketchSerialization(t *testing.T) {
 			require.ErrorContains(t, err, "offset out of bounds")
 		})
 	})
+
+	t.Run("update after decode", func(t *testing.T) {
+		serde := common.ItemSketchLongSerDe{}
+		tests := []struct {
+			name    string
+			weights []float64
+			h, r    int
+		}{
+			{name: "warm-up", weights: []float64{1, 2}, h: 2, r: 0},
+			{name: "end of warm-up", weights: []float64{1, 1, 1, 1}, h: 4, r: 0},
+			{name: "sampling", weights: []float64{1, 1, 1, 1, 1}, h: 0, r: 4},
+			{name: "sampling with heavy items", weights: []float64{1, 1, 1, 100, 200}, h: 2, r: 2},
+			{name: "sampling with one light item", weights: []float64{1, 1, 100, 200, 400}, h: 3, r: 1},
+		}
+		for _, tt := range tests {
+			for _, updates := range [][]float64{{1, 1000, 2, 3000, 5, 5}, {1000, 1, 3000, 2, 5, 5}} {
+				t.Run(fmt.Sprintf("%s then weight %g", tt.name, updates[0]), func(t *testing.T) {
+					sketch, err := NewVarOptItemsSketch[int64](4)
+					require.NoError(t, err)
+
+					n := int64(0)
+					totalWeight := 0.0
+					update := func(weight float64) {
+						require.NoError(t, sketch.Update(n, weight))
+						n++
+						totalWeight += weight
+					}
+					check := func() {
+						summary, err := sketch.EstimateSubsetSum(func(int64) bool { return true })
+						require.NoError(t, err)
+						require.Equal(t, n, sketch.N())
+						require.Equal(t, int(min(n, 4)), sketch.NumSamples())
+						require.InDelta(t, totalWeight, summary.TotalSketchWeight, varOptItemsSerializationEpsilon)
+					}
+
+					for _, weight := range tt.weights {
+						update(weight)
+					}
+					require.Equal(t, tt.h, sketch.H())
+					require.Equal(t, tt.r, sketch.R())
+
+					// Save and load again before every update.
+					for _, weight := range updates {
+						sketch, err = DecodeVarOptItemsSketch[int64](encodeVarOptItemsSketch(t, sketch, serde), serde)
+						require.NoError(t, err)
+						check()
+						update(weight)
+						check()
+					}
+				})
+			}
+		}
+	})
 }
 
 func createUnweightedVarOptItemsSketch(t *testing.T, k int, n int) *VarOptItemsSketch[int64] {

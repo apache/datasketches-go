@@ -84,7 +84,8 @@ func NewArrayOfNumbersSketchUnion[V Number](
 	}, nil
 }
 
-// Update adds a sketch to the union
+// Update adds a sketch to the union.
+// The sketch and its summaries are not modified.
 func (u *ArrayOfNumbersSketchUnion[V]) Update(sketch ArrayOfNumbersSketch[V]) error {
 	if u.numValuesInSummary != sketch.NumValuesInSummary() {
 		return errors.New("numValuesInSummary does not match")
@@ -115,7 +116,7 @@ func (u *ArrayOfNumbersSketchUnion[V]) Update(sketch ArrayOfNumbersSketch[V]) er
 				if err == ErrKeyNotFound {
 					u.hashtable.Insert(index, entry[*ArrayOfNumbersSummary[V]]{
 						Hash:    hash,
-						Summary: summary,
+						Summary: summary.Clone().(*ArrayOfNumbersSummary[V]),
 					})
 					continue
 				}
@@ -170,6 +171,10 @@ func (u *ArrayOfNumbersSketchUnion[V]) Result(ordered bool) (*ArrayOfNumbersComp
 		)
 		thetaVal = entries[nominalNum].Hash
 		entries = entries[:nominalNum]
+	}
+
+	for i := range entries {
+		entries[i].Summary = entries[i].Summary.Clone().(*ArrayOfNumbersSummary[V])
 	}
 
 	if ordered {

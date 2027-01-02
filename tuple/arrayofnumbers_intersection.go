@@ -67,6 +67,7 @@ func NewArrayOfNumbersSketchIntersection[V Number](
 }
 
 // Update updates the intersection with a given sketch.
+// The sketch and its summaries are not modified.
 func (i *ArrayOfNumbersSketchIntersection[V]) Update(sketch ArrayOfNumbersSketch[V]) error {
 	if i.numValuesInSummary != sketch.NumValuesInSummary() {
 		return errors.New("numValuesInSummary does not match")
@@ -106,7 +107,7 @@ func (i *ArrayOfNumbersSketchIntersection[V]) Update(sketch ArrayOfNumbersSketch
 		return nil
 	}
 
-	if !i.isValid { // first update, copy or move incoming sketch
+	if !i.isValid { // first update, copy incoming sketch
 		i.isValid = true
 
 		lgSize := internal.LgSizeFromCount(sketch.NumRetained(), rebuildThreshold)
@@ -120,7 +121,7 @@ func (i *ArrayOfNumbersSketchIntersection[V]) Update(sketch ArrayOfNumbersSketch
 
 			i.hashtable.Insert(idx, entry[*ArrayOfNumbersSummary[V]]{
 				Hash:    hash,
-				Summary: summary,
+				Summary: summary.Clone().(*ArrayOfNumbersSummary[V]),
 			})
 		}
 

@@ -18,6 +18,7 @@
 package tuple
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -995,5 +996,67 @@ func TestIntersectionWithDifferentPolicies(t *testing.T) {
 		assert.False(t, result.IsEmpty())
 		assert.False(t, result.IsEstimationMode())
 		assert.Equal(t, 500.0, result.Estimate())
+	})
+}
+
+func TestIntersectionDoesNotShareSummaries(t *testing.T) {
+	for _, ordered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Ordered %t", ordered), func(t *testing.T) {
+			update := newInt32RangeSketch(t, 0, 50, 1)
+			compact, err := newInt32RangeSketch(t, 25, 75, 10).Compact(ordered)
+			assert.NoError(t, err)
+			updateValues, compactValues := int32SummaryValues(update), int32SummaryValues(compact)
+
+			run := func() (*Intersection[*int32Summary], *CompactSketch[*int32Summary]) {
+				intersection := NewIntersection[*int32Summary](&sumPolicy{})
+				assert.NoError(t, intersection.Update(update))
+				assert.NoError(t, intersection.Update(compact))
+				result, err := intersection.Result(ordered)
+				assert.NoError(t, err)
+				assert.Equal(t, uint32(25), result.NumRetained())
+				return intersection, result
+			}
+
+			intersection, first := run()
+			firstValues := int32SummaryValues(first)
+			for _, value := range firstValues {
+				assert.Equal(t, int32(11), value)
+			}
+
+			// another update does not change a result already taken
+			assert.NoError(t, intersection.Update(compact))
+			assert.Equal(t, firstValues, int32SummaryValues(first))
+			assert.Equal(t, updateValues, int32SummaryValues(update))
+			assert.Equal(t, compactValues, int32SummaryValues(compact))
+
+			// the same intersection of the same sketches gives the same answer
+			_, second := run()
+			assert.Equal(t, firstValues, int32SummaryValues(second))
+		})
+	}
+
+	t.Run("SummaryMergeFunc Returning Incoming", func(t *testing.T) {
+		a, b, c := newInt32RangeSketch(t, 0, 10, 1), newInt32RangeSketch(t, 0, 10, 10), newInt32RangeSketch(t, 0, 10, 5)
+		bValues := int32SummaryValues(b)
+
+		// keeps the larger value and counts the merges in it
+		intersection := NewIntersectionWithSummaryMergeFunc(func(internal, incoming *int32Summary) *int32Summary {
+			if incoming.value > internal.value {
+				return incoming
+			}
+			internal.value++
+			return internal
+		})
+		assert.NoError(t, intersection.Update(a))
+		assert.NoError(t, intersection.Update(b))
+		assert.NoError(t, intersection.Update(c))
+
+		result, err := intersection.Result(true)
+		assert.NoError(t, err)
+		assert.Equal(t, uint32(10), result.NumRetained())
+		for _, summary := range result.All() {
+			assert.Equal(t, int32(11), summary.value)
+		}
+		assert.Equal(t, bValues, int32SummaryValues(b))
 	})
 }

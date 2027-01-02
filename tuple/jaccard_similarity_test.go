@@ -891,3 +891,14 @@ func TestIsDissimilar(t *testing.T) {
 		assert.False(t, result)
 	})
 }
+
+func TestJaccardDoesNotChangeInputs(t *testing.T) {
+	a, b := newInt32RangeSketch(t, 0, 50, 1), newInt32RangeSketch(t, 25, 75, 10)
+	aValues, bValues := int32SummaryValues(a), int32SummaryValues(b)
+
+	_, err := Jaccard(a, b, &jaccardSumPolicy{}, theta.DefaultSeed)
+	assert.NoError(t, err)
+
+	assert.Equal(t, aValues, int32SummaryValues(a))
+	assert.Equal(t, bValues, int32SummaryValues(b))
+}

@@ -1291,6 +1291,43 @@ func TestDouble_QuantileLastWeightTwoReturnsMax(t *testing.T) {
 	assert.Equal(t, 20.0, quantile)
 }
 
+func TestDouble_QuantileWithHeavyTails(t *testing.T) {
+	quantile := func(t *testing.T, minValue, maxValue float64, centroids []doublePrecisionCentroid, rank float64) float64 {
+		var total uint64
+		for _, c := range centroids {
+			total += c.weight
+		}
+		sketch, err := newDoubleFromInternalStates(false, DefaultK, minValue, maxValue, centroids, total, nil)
+		assert.NoError(t, err)
+		q, err := sketch.Quantile(rank)
+		assert.NoError(t, err)
+		return q
+	}
+
+	t.Run("Ordinary values keep the original formula", func(t *testing.T) {
+		assert.Equal(t, 5.0, quantile(t, 1, 25, []doublePrecisionCentroid{{7, 8}, {13, 8}, {19, 8}}, 3.0/24.0))
+		assert.Equal(t, 14.0, quantile(t, 3, 15, []doublePrecisionCentroid{{6, 8}, {9, 8}, {12, 8}}, 22.0/24.0))
+	})
+
+	t.Run("Opposite extremes", func(t *testing.T) {
+		const m = math.MaxFloat64
+		assert.InEpsilon(t, -m/3, quantile(t, -m, m, []doublePrecisionCentroid{{m / 3, 6}, {m / 2, 4}, {0.9 * m, 6}}, 2.0/16.0), 1e-15)
+		assert.InEpsilon(t, m/3, quantile(t, -m, m, []doublePrecisionCentroid{{-0.9 * m, 6}, {-m / 2, 4}, {-m / 3, 6}}, 14.0/16.0), 1e-15)
+	})
+
+	t.Run("Total weight above 2^53", func(t *testing.T) {
+		const m = math.MaxFloat64
+		assert.Equal(t, 1.0, quantile(t, 0, 1, []doublePrecisionCentroid{{0.25, 1 << 60}, {0.75, 3}}, 1))
+		assert.Equal(t, m, quantile(t, 0, m, []doublePrecisionCentroid{{m / 2, 1 << 60}, {0.9 * m, 3}}, 1))
+	})
+}
+
+func TestDoublePrecisionCentroid_AddOverflowIsPortable(t *testing.T) {
+	c := doublePrecisionCentroid{mean: -math.MaxFloat64, weight: 2}
+	c.add(doublePrecisionCentroid{mean: math.MaxFloat64 / 2, weight: 4})
+	assert.Equal(t, doublePrecisionCentroid{mean: 0, weight: 6}, c)
+}
+
 func TestDouble_All(t *testing.T) {
 	t.Run("Empty", func(t *testing.T) {
 		d, err := NewDouble(100)

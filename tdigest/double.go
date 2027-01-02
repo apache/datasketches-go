@@ -75,8 +75,18 @@ type doublePrecisionCentroid struct {
 }
 
 func (c *doublePrecisionCentroid) add(other doublePrecisionCentroid) {
+	oldMean, oldWeight := c.mean, c.weight
 	c.weight += other.weight
-	c.mean += (other.mean - c.mean) * float64(other.weight) / float64(c.weight)
+
+	mean := c.mean + (other.mean-c.mean)*float64(other.weight)/float64(c.weight)
+	if math.IsNaN(mean) || math.IsInf(mean, 0) {
+		c.mean = weightedAverage(
+			oldMean, float64(oldWeight),
+			other.mean, float64(other.weight),
+		)
+	} else {
+		c.mean = mean
+	}
 }
 
 // scaleFunction is equivalent of K_2 (default) in the Java implementation mentioned below
@@ -443,13 +453,14 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 	if weight < 1 {
 		return d.min, nil
 	}
-	if weight > float64(d.centroidsWeight)-1.0 {
+	if float64(d.centroidsWeight)-weight < 1.0 {
 		return d.max, nil
 	}
 
 	firstWeight := float64(d.centroids[0].weight)
 	if firstWeight > 1 && weight < firstWeight/2.0 {
-		return d.min + (weight-1.0)/(firstWeight/2.0-1.0)*(d.centroids[0].mean-d.min), nil
+		fraction := (weight - 1.0) / (firstWeight/2.0 - 1.0)
+		return interpolate(d.min, d.centroids[0].mean, fraction), nil
 	}
 
 	lastWeight := float64(d.centroids[len(d.centroids)-1].weight)
@@ -459,7 +470,13 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 		if lastWeight == 2 {
 			return d.max, nil
 		}
-		return d.max - (float64(d.centroidsWeight)-float64(weight)-1.0)/(lastWeight/2.0-1.0)*(d.max-d.centroids[len(d.centroids)-1].mean), nil
+
+		fraction := (float64(d.centroidsWeight) - weight - 1.0) / (lastWeight/2.0 - 1.0)
+		return interpolate(
+			d.max,
+			d.centroids[len(d.centroids)-1].mean,
+			fraction,
+		), nil
 	}
 
 	// interpolate between extremes
@@ -645,5 +662,27 @@ func (d *Double) isSingleValue() bool {
 }
 
 func weightedAverage(x1, w1, x2, w2 float64) float64 {
-	return (x1*w1 + x2*w2) / (w1 + w2)
+	if x1 == x2 {
+		return x1
+	}
+
+	total := w1 + w2
+	// float64() prevents FMA, so serialized means are the same on every platform.
+	result := (float64(x1*w1) + float64(x2*w2)) / total
+
+	if math.IsNaN(result) || math.IsInf(result, 0) {
+		result = float64(x1*(w1/total)) + float64(x2*(w2/total))
+	}
+
+	return min(max(result, min(x1, x2)), max(x1, x2))
+}
+
+func interpolate(x1, x2, fraction float64) float64 {
+	result := x1 + fraction*(x2-x1)
+
+	if math.IsNaN(result) || math.IsInf(result, 0) {
+		return weightedAverage(x1, 1-fraction, x2, fraction)
+	}
+
+	return min(max(result, min(x1, x2)), max(x1, x2))
 }

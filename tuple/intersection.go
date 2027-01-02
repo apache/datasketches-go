@@ -106,6 +106,7 @@ func NewIntersectionWithSummaryMergeFunc[S Summary](
 }
 
 // Update updates the intersection with a given sketch.
+// The sketch and its summaries are not modified.
 //
 // If the summary contains string values and the caller cares about
 // cross-language compatibility, it is the caller's responsibility to ensure
@@ -146,7 +147,7 @@ func (i *Intersection[S]) Update(sketch Sketch[S]) error {
 		return nil
 	}
 
-	if !i.isValid { // first update, copy or move incoming sketch
+	if !i.isValid { // first update, copy incoming sketch
 		i.isValid = true
 
 		lgSize := internal.LgSizeFromCount(sketch.NumRetained(), rebuildThreshold)
@@ -160,7 +161,7 @@ func (i *Intersection[S]) Update(sketch Sketch[S]) error {
 
 			i.hashtable.Insert(idx, entry[S]{
 				Hash:    hash,
-				Summary: summary,
+				Summary: summary.Clone().(S),
 			})
 		}
 
@@ -187,7 +188,8 @@ func (i *Intersection[S]) Update(sketch Sketch[S]) error {
 				}
 
 				if i.applyFunc != nil {
-					i.hashtable.entries[key].Summary = i.applyFunc(i.hashtable.entries[key].Summary, summary)
+					// applyFunc may return the incoming summary itself
+					i.hashtable.entries[key].Summary = i.applyFunc(i.hashtable.entries[key].Summary, summary.Clone().(S))
 				} else {
 					i.policy.Apply(i.hashtable.entries[key].Summary, summary)
 				}

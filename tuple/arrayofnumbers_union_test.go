@@ -891,3 +891,75 @@ func TestArrayOfNumbersSketchUnion(t *testing.T) {
 		assert.Equal(t, int32(90), totalSum[1])
 	})
 }
+
+// arrayOfNumbersSummaryValues returns a copy of the summary values of the sketch by hash.
+func arrayOfNumbersSummaryValues(sketch ArrayOfNumbersSketch[float64]) map[uint64][]float64 {
+	values := make(map[uint64][]float64)
+	for hash, summary := range sketch.All() {
+		values[hash] = append([]float64{}, summary.Values()...)
+	}
+	return values
+}
+
+// newArrayOfNumbersRangeSketch returns a sketch with the keys [from, to), all with the same values.
+func newArrayOfNumbersRangeSketch(t *testing.T, from, to int64, values []float64) *ArrayOfNumbersUpdateSketch[float64] {
+	t.Helper()
+	sketch, err := NewArrayOfNumbersUpdateSketch[float64](uint8(len(values)))
+	assert.NoError(t, err)
+	for i := from; i < to; i++ {
+		assert.NoError(t, sketch.UpdateInt64(i, values))
+	}
+	return sketch
+}
+
+func TestArrayOfNumbersSketchUnionDoesNotShareSummaries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lgK     uint8
+		ordered bool
+	}{
+		{"Exact Ordered", 12, true},
+		{"Exact Unordered", 12, false},
+		{"Trimmed Ordered", 5, true},
+		{"Trimmed Unordered", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			update := newArrayOfNumbersRangeSketch(t, 0, 50, []float64{1, 2})
+			compact, err := newArrayOfNumbersRangeSketch(t, 0, 50, []float64{10, 20}).Compact(tc.ordered)
+			assert.NoError(t, err)
+			updateValues, compactValues := arrayOfNumbersSummaryValues(update), arrayOfNumbersSummaryValues(compact)
+
+			union, err := NewArrayOfNumbersSketchUnion[float64](
+				&arrayOfNumbersUnionSumPolicy[float64]{}, 2, WithUnionLgK(tc.lgK),
+			)
+			assert.NoError(t, err)
+			run := func() *ArrayOfNumbersCompactSketch[float64] {
+				assert.NoError(t, union.Update(update))
+				assert.NoError(t, union.Update(compact))
+				result, err := union.Result(tc.ordered)
+				assert.NoError(t, err)
+				assert.Equal(t, min(uint32(1)<<tc.lgK, 50), result.NumRetained())
+				return result
+			}
+
+			first := run()
+			firstValues := arrayOfNumbersSummaryValues(first)
+			for _, values := range firstValues {
+				assert.Equal(t, []float64{11, 22}, values)
+			}
+			assert.Equal(t, updateValues, arrayOfNumbersSummaryValues(update))
+			assert.Equal(t, compactValues, arrayOfNumbersSummaryValues(compact))
+
+			// neither another update nor a reset changes a result already taken
+			assert.NoError(t, union.Update(compact))
+			assert.Equal(t, firstValues, arrayOfNumbersSummaryValues(first))
+			union.Reset()
+			assert.Equal(t, firstValues, arrayOfNumbersSummaryValues(first))
+			assert.Equal(t, updateValues, arrayOfNumbersSummaryValues(update))
+			assert.Equal(t, compactValues, arrayOfNumbersSummaryValues(compact))
+
+			// the same union of the same sketches gives the same answer
+			assert.Equal(t, firstValues, arrayOfNumbersSummaryValues(run()))
+		})
+	}
+}

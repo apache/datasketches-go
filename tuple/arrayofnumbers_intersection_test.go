@@ -18,6 +18,7 @@
 package tuple
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -939,4 +940,41 @@ func TestArrayOfNumberSketchIntersection(t *testing.T) {
 		assert.Equal(t, int32(60), totalSum[0])
 		assert.Equal(t, int32(90), totalSum[1])
 	})
+}
+
+func TestArrayOfNumbersSketchIntersectionDoesNotShareSummaries(t *testing.T) {
+	for _, ordered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Ordered %t", ordered), func(t *testing.T) {
+			update := newArrayOfNumbersRangeSketch(t, 0, 50, []float64{1, 2})
+			compact, err := newArrayOfNumbersRangeSketch(t, 25, 75, []float64{10, 20}).Compact(ordered)
+			assert.NoError(t, err)
+			updateValues, compactValues := arrayOfNumbersSummaryValues(update), arrayOfNumbersSummaryValues(compact)
+
+			run := func() (*ArrayOfNumbersSketchIntersection[float64], *ArrayOfNumbersCompactSketch[float64]) {
+				intersection := NewArrayOfNumbersSketchIntersection[float64](&arrayOfNumberSumPolicy[float64]{}, 2)
+				assert.NoError(t, intersection.Update(update))
+				assert.NoError(t, intersection.Update(compact))
+				result, err := intersection.Result(ordered)
+				assert.NoError(t, err)
+				assert.Equal(t, uint32(25), result.NumRetained())
+				return intersection, result
+			}
+
+			intersection, first := run()
+			firstValues := arrayOfNumbersSummaryValues(first)
+			for _, values := range firstValues {
+				assert.Equal(t, []float64{11, 22}, values)
+			}
+
+			// another update does not change a result already taken
+			assert.NoError(t, intersection.Update(compact))
+			assert.Equal(t, firstValues, arrayOfNumbersSummaryValues(first))
+			assert.Equal(t, updateValues, arrayOfNumbersSummaryValues(update))
+			assert.Equal(t, compactValues, arrayOfNumbersSummaryValues(compact))
+
+			// the same intersection of the same sketches gives the same answer
+			_, second := run()
+			assert.Equal(t, firstValues, arrayOfNumbersSummaryValues(second))
+		})
+	}
 }

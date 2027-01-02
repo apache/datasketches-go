@@ -177,7 +177,7 @@ func NewUnionWithSummaryMergeFunc[S Summary](
 	}, nil
 }
 
-// Update adds a sketch to the union.
+// Update adds a sketch to the union. The sketch and its summaries are not modified.
 //
 // If the summary contains string values and the caller cares about
 // cross-language compatibility, it is the caller's responsibility to ensure
@@ -209,7 +209,7 @@ func (u *Union[S]) Update(sketch Sketch[S]) error {
 				if err == ErrKeyNotFound {
 					u.hashtable.Insert(index, entry[S]{
 						Hash:    hash,
-						Summary: summary,
+						Summary: summary.Clone().(S),
 					})
 					continue
 				}
@@ -217,7 +217,8 @@ func (u *Union[S]) Update(sketch Sketch[S]) error {
 			}
 
 			if u.applyFunc != nil {
-				u.hashtable.entries[index].Summary = u.applyFunc(u.hashtable.entries[index].Summary, summary)
+				// applyFunc may return the incoming summary itself
+				u.hashtable.entries[index].Summary = u.applyFunc(u.hashtable.entries[index].Summary, summary.Clone().(S))
 			} else {
 				u.policy.Apply(u.hashtable.entries[index].Summary, summary)
 			}
@@ -268,6 +269,10 @@ func (u *Union[S]) Result(ordered bool) (*CompactSketch[S], error) {
 		)
 		thetaVal = entries[nominalNum].Hash
 		entries = entries[:nominalNum]
+	}
+
+	for i := range entries {
+		entries[i].Summary = entries[i].Summary.Clone().(S)
 	}
 
 	if ordered {

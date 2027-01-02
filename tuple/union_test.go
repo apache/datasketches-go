@@ -926,3 +926,131 @@ func TestUnionWithDifferentPolicies(t *testing.T) {
 		assert.Equal(t, 1500.0, result.Estimate())
 	})
 }
+
+// int32SummaryValues returns the summary values of the sketch by hash.
+func int32SummaryValues(sketch Sketch[*int32Summary]) map[uint64]int32 {
+	values := make(map[uint64]int32)
+	for hash, summary := range sketch.All() {
+		values[hash] = summary.value
+	}
+	return values
+}
+
+// newInt32RangeSketch returns a sketch with the keys [from, to), all with the same summary value.
+func newInt32RangeSketch(t *testing.T, from, to int64, value int32) *UpdateSketch[*int32Summary, int32] {
+	t.Helper()
+	sketch, err := NewUpdateSketch[*int32Summary, int32](newInt32Summary)
+	assert.NoError(t, err)
+	for i := from; i < to; i++ {
+		assert.NoError(t, sketch.UpdateInt64(i, value))
+	}
+	return sketch
+}
+
+func TestUnionDoesNotShareSummaries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lgK     uint8
+		ordered bool
+	}{
+		{"Exact Ordered", 12, true},
+		{"Exact Unordered", 12, false},
+		{"Trimmed Ordered", 5, true},
+		{"Trimmed Unordered", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			update := newInt32RangeSketch(t, 0, 50, 1)
+			compact, err := newInt32RangeSketch(t, 0, 50, 10).Compact(tc.ordered)
+			assert.NoError(t, err)
+			updateValues, compactValues := int32SummaryValues(update), int32SummaryValues(compact)
+
+			union, err := NewUnion[*int32Summary](&unionSumPolicy{}, WithUnionLgK(tc.lgK))
+			assert.NoError(t, err)
+			run := func() *CompactSketch[*int32Summary] {
+				assert.NoError(t, union.Update(update))
+				assert.NoError(t, union.Update(compact))
+				result, err := union.Result(tc.ordered)
+				assert.NoError(t, err)
+				assert.Equal(t, min(uint32(1)<<tc.lgK, 50), result.NumRetained())
+				return result
+			}
+
+			first := run()
+			firstValues := int32SummaryValues(first)
+			for _, value := range firstValues {
+				assert.Equal(t, int32(11), value)
+			}
+			assert.Equal(t, updateValues, int32SummaryValues(update))
+			assert.Equal(t, compactValues, int32SummaryValues(compact))
+
+			// neither another update nor a reset changes a result already taken
+			assert.NoError(t, union.Update(compact))
+			assert.Equal(t, firstValues, int32SummaryValues(first))
+			union.Reset()
+			assert.Equal(t, firstValues, int32SummaryValues(first))
+			assert.Equal(t, updateValues, int32SummaryValues(update))
+			assert.Equal(t, compactValues, int32SummaryValues(compact))
+
+			// the same union of the same sketches gives the same answer
+			assert.Equal(t, firstValues, int32SummaryValues(run()))
+		})
+	}
+
+	t.Run("Changing A Result Does Not Change The Union", func(t *testing.T) {
+		union, err := NewUnion[*int32Summary](&unionSumPolicy{})
+		assert.NoError(t, err)
+		assert.NoError(t, union.Update(newInt32RangeSketch(t, 0, 1, 1)))
+		result, err := union.Result(true)
+		assert.NoError(t, err)
+		for _, summary := range result.All() {
+			summary.Update(100)
+		}
+
+		result, err = union.Result(true)
+		assert.NoError(t, err)
+		for _, summary := range result.All() {
+			assert.Equal(t, int32(1), summary.value)
+		}
+	})
+
+	t.Run("SummaryMergeFunc Returning Incoming", func(t *testing.T) {
+		a, b := newInt32RangeSketch(t, 0, 10, 1), newInt32RangeSketch(t, 0, 10, 10)
+		aValues, bValues := int32SummaryValues(a), int32SummaryValues(b)
+
+		union, err := NewUnionWithSummaryMergeFunc(func(_, incoming *int32Summary) *int32Summary {
+			return incoming
+		})
+		assert.NoError(t, err)
+		assert.NoError(t, union.Update(a))
+		assert.NoError(t, union.Update(b))
+		result, err := union.Result(true)
+		assert.NoError(t, err)
+		union.Reset()
+
+		assert.Equal(t, bValues, int32SummaryValues(result))
+		assert.Equal(t, aValues, int32SummaryValues(a))
+		assert.Equal(t, bValues, int32SummaryValues(b))
+	})
+
+	t.Run("One Summary For All Keys", func(t *testing.T) {
+		thetaSketch, err := theta.NewQuickSelectUpdateSketch()
+		assert.NoError(t, err)
+		for i := int64(0); i < 10; i++ {
+			assert.NoError(t, thetaSketch.UpdateInt64(i))
+		}
+		a, err := NewCompactSketchFromThetaSketch(thetaSketch, &int32Summary{value: 1}, true)
+		assert.NoError(t, err)
+
+		union, err := NewUnion[*int32Summary](&unionSumPolicy{})
+		assert.NoError(t, err)
+		assert.NoError(t, union.Update(a))
+		assert.NoError(t, union.Update(newInt32RangeSketch(t, 0, 10, 10)))
+		result, err := union.Result(true)
+		assert.NoError(t, err)
+
+		assert.Equal(t, uint32(10), result.NumRetained())
+		for _, summary := range result.All() {
+			assert.Equal(t, int32(11), summary.value)
+		}
+	})
+}

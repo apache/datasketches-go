@@ -151,7 +151,8 @@ func validateCompactSketchHeader(
 }
 
 func decodeEntries[S Summary](r io.Reader, numEntries uint32, read SummaryReader[S]) ([]entry[S], error) {
-	entries := make([]entry[S], numEntries)
+	// numEntries is untrusted, so grow as entries are read.
+	entries := []entry[S]{}
 	var hashBuf [8]byte
 	for i := uint32(0); i < numEntries; i++ {
 		if _, err := io.ReadFull(r, hashBuf[:]); err != nil {
@@ -164,7 +165,7 @@ func decodeEntries[S Summary](r io.Reader, numEntries uint32, read SummaryReader
 			return nil, err
 		}
 
-		entries[i] = entry[S]{Hash: hash, Summary: summary}
+		entries = append(entries, entry[S]{Hash: hash, Summary: summary})
 	}
 	return entries, nil
 }

@@ -20,7 +20,10 @@ package tuple
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -329,4 +332,124 @@ func TestArrayOfStringsSummaryReader_ErrTooManyStrings(t *testing.T) {
 	summary, err := ArrayOfStringsSummaryReader(&buf)
 	assert.Nil(t, summary)
 	assert.ErrorIs(t, err, ErrTooManyStrings)
+}
+
+func TestArrayOfStringsSummaryReader_TotalBytesValidation(t *testing.T) {
+	testStringsReaderTotalBytesValidation(t, ArrayOfStringsSummaryReader, func(s *ArrayOfStringsSummary) []string {
+		return s.values
+	})
+}
+
+func TestArrayOfStringsInlineSummaryReader_TotalBytesValidation(t *testing.T) {
+	testStringsReaderTotalBytesValidation(t, ArrayOfStringsInlineSummaryReader, func(s ArrayOfStringsInlineSummary) []string {
+		return s.values
+	})
+}
+
+func testStringsReaderTotalBytesValidation[S Summary](
+	t *testing.T, read SummaryReader[S], valuesOf func(S) []string,
+) {
+	const (
+		firstLengthStart = 5
+		lastLengthStart  = 15
+	)
+	var buf bytes.Buffer
+	assert.NoError(t, writeStrings(&buf, []string{"ab", "", "cde"}))
+	data := buf.Bytes()
+	assert.Len(t, data, 22)
+
+	for _, values := range [][]string{{}, {""}, {"", ""}, {"ab", "", "cde"}} {
+		t.Run(fmt.Sprintf("valid %q", values), func(t *testing.T) {
+			var buf bytes.Buffer
+			assert.NoError(t, writeStrings(&buf, values))
+			summary, err := read(&buf)
+			assert.NoError(t, err)
+			assert.Equal(t, values, valuesOf(summary))
+			assert.Zero(t, buf.Len())
+		})
+	}
+
+	corruptedFields := []struct {
+		name   string
+		offset int
+		values []uint32
+	}{
+		{name: "first length", offset: firstLengthStart, values: []uint32{3, 1000, math.MaxUint32}},
+		{name: "last length", offset: lastLengthStart, values: []uint32{2, 4, math.MaxUint32}},
+		{name: "total bytes", offset: 0, values: []uint32{0, 4, 5, 21, 23, math.MaxUint32}},
+	}
+	for _, field := range corruptedFields {
+		for _, v := range field.values {
+			t.Run(fmt.Sprintf("%s set to %d", field.name, v), func(t *testing.T) {
+				corrupted := append(bytes.Clone(data), make([]byte, 8)...)
+				binary.LittleEndian.PutUint32(corrupted[field.offset:], v)
+				_, err := read(bytes.NewReader(corrupted))
+				assert.ErrorIs(t, err, errTotalBytesMismatch)
+			})
+		}
+	}
+
+	for _, totalBytes := range []uint32{0, 4, 5, 8, 9} {
+		t.Run(fmt.Sprintf("total bytes %d too small for length", totalBytes), func(t *testing.T) {
+			corrupted := bytes.Clone(data)
+			binary.LittleEndian.PutUint32(corrupted, totalBytes)
+			binary.LittleEndian.PutUint32(corrupted[firstLengthStart:], 1000)
+			_, err := read(bytes.NewReader(corrupted))
+			assert.ErrorIs(t, err, errTotalBytesMismatch)
+		})
+	}
+
+	t.Run("truncated", func(t *testing.T) {
+		for n := range data {
+			_, err := read(bytes.NewReader(data[:n]))
+			assert.True(t, errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF), "%d bytes: %v", n, err)
+		}
+	})
+}
+
+func TestDecode_ArrayOfStringsMatchesStreamDecoder(t *testing.T) {
+	t.Run("pointer", func(t *testing.T) {
+		testDecodeArrayOfStringsMatchesStreamDecoder(t, ArrayOfStringsSummaryReader)
+	})
+	t.Run("inline", func(t *testing.T) {
+		testDecodeArrayOfStringsMatchesStreamDecoder(t, ArrayOfStringsInlineSummaryReader)
+	})
+}
+
+func testDecodeArrayOfStringsMatchesStreamDecoder[S Summary](t *testing.T, read SummaryReader[S]) {
+	sketch, err := NewUpdateSketch[*ArrayOfStringsSummary, []string](NewArrayOfStringsSummaryFunc)
+	assert.NoError(t, err)
+	for i, values := range [][]string{{}, {""}, {"ab", "", "cde"}} {
+		assert.NoError(t, sketch.UpdateInt64(int64(i), values))
+	}
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	var buf bytes.Buffer
+	encoder := NewEncoder[*ArrayOfStringsSummary](&buf, ArrayOfStringsSummaryWriter)
+	assert.NoError(t, encoder.Encode(compact))
+	data := buf.Bytes()
+	decoder := NewDecoder(theta.DefaultSeed, read)
+	expected, err := decoder.Decode(bytes.NewReader(data))
+	assert.NoError(t, err)
+	assert.Equal(t, uint32(3), expected.NumRetained())
+
+	t.Run("valid", func(t *testing.T) {
+		decoded, err := Decode(data, theta.DefaultSeed, read)
+		assert.NoError(t, err)
+		assert.Equal(t, expected, decoded)
+	})
+
+	t.Run("trailing bytes", func(t *testing.T) {
+		decoded, err := Decode(append(bytes.Clone(data), 1, 2, 3), theta.DefaultSeed, read)
+		assert.NoError(t, err)
+		assert.Equal(t, expected, decoded)
+	})
+
+	t.Run("truncated", func(t *testing.T) {
+		for n := range data {
+			_, err := Decode(data[:n], theta.DefaultSeed, read)
+			assert.Error(t, err, "%d bytes", n)
+		}
+	})
 }

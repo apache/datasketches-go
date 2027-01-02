@@ -198,6 +198,32 @@ func TestVarOptItemsUnionSerialization(t *testing.T) {
 		compareVarOptItemsUnionsExact(t, rebuilt, union)
 	})
 
+	t.Run("update after decode", func(t *testing.T) {
+		serde := common.ItemSketchLongSerDe{}
+
+		// The light items put the gadget in sampling mode. The samples of the second sketch
+		// weigh 100 each, so they stay in H as marked items.
+		union, err := NewVarOptItemsUnion[int64](32)
+		require.NoError(t, err)
+		require.NoError(t, union.Update(newUnweightedLongsVarOptItemsSketch(t, 64, 48)))
+		require.NoError(t, union.Update(newUnweightedLongsVarOptItemsSketch(t, 8, 800)))
+		require.Positive(t, union.gadget.r)
+		require.Equal(t, uint32(8), union.gadget.numMarksInH)
+
+		n := 848
+		for range 3 {
+			union, err = DecodeVarOptItemsUnion[int64](encodeVarOptItemsUnion(t, union, serde), serde)
+			require.NoError(t, err)
+			require.NoError(t, union.Update(newUnweightedLongsVarOptItemsSketch(t, 64, 10)))
+			n += 10
+
+			result, err := union.Result()
+			require.NoError(t, err)
+			require.Equal(t, int64(n), result.N())
+			require.InDelta(t, float64(n), totalVarOptItemsWeight(result), 1e-9)
+		}
+	})
+
 	t.Run("bad ser ver", func(t *testing.T) {
 		const (
 			k = 25

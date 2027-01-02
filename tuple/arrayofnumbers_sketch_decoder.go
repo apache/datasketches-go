@@ -112,7 +112,8 @@ func (dec *ArrayOfNumbersSketchDecoder[V]) Decode(r io.Reader) (*ArrayOfNumbersC
 			return nil, err
 		}
 
-		hashes := make([]uint64, 0, numEntries)
+		// numEntries is untrusted, so grow as hashes are read.
+		hashes := []uint64{}
 		var hashBuf [8]byte
 		for i := uint32(0); i < numEntries; i++ {
 			if _, err := io.ReadFull(r, hashBuf[:]); err != nil {

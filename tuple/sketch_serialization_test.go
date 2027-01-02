@@ -25,6 +25,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -598,4 +599,39 @@ func TestDecode_NumEntriesValidation(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, uint32(n), decoded.NumRetained())
 	})
+}
+
+func TestDecoder_NumEntriesLargerThanInput(t *testing.T) {
+	const (
+		n               = 10
+		numEntriesStart = 8
+	)
+	sketch, err := NewUpdateSketch[*int32Summary, int32](newInt32Summary)
+	assert.NoError(t, err)
+	for i := 0; i < n; i++ {
+		assert.NoError(t, sketch.UpdateInt64(int64(i), int32(i)))
+	}
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	var buf bytes.Buffer
+	encoder := NewEncoder[*int32Summary](&buf, int32SummaryWriter)
+	assert.NoError(t, encoder.Encode(compact))
+	data := buf.Bytes()
+
+	decoder := NewDecoder[*int32Summary](theta.DefaultSeed, int32SummaryReader)
+	for _, numEntries := range []uint32{n + 1, 1000, 1 << 20} {
+		t.Run(fmt.Sprint(numEntries), func(t *testing.T) {
+			modified := bytes.Clone(data)
+			binary.LittleEndian.PutUint32(modified[numEntriesStart:], numEntries)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := decoder.Decode(bytes.NewReader(modified))
+			runtime.ReadMemStats(&after)
+
+			assert.ErrorIs(t, err, io.EOF)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+		})
+	}
 }

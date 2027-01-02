@@ -25,6 +25,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -740,4 +741,39 @@ func TestDecodeArrayOfNumbersCompactSketch_EmptyGenericSketch(t *testing.T) {
 
 	_, err = DecodeArrayOfNumbersCompactSketch[float64](buf.Bytes(), theta.DefaultSeed)
 	assert.ErrorContains(t, err, "serial version mismatch")
+}
+
+func TestArrayOfNumbersSketchDecoder_NumEntriesLargerThanInput(t *testing.T) {
+	const (
+		n               = 10
+		numEntriesStart = 16
+	)
+	sketch, err := NewArrayOfNumbersUpdateSketch[float64](2)
+	assert.NoError(t, err)
+	for i := 0; i < n; i++ {
+		assert.NoError(t, sketch.UpdateInt64(int64(i), []float64{1, 2}))
+	}
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	var buf bytes.Buffer
+	encoder := NewArrayOfNumbersSketchEncoder[float64](&buf)
+	assert.NoError(t, encoder.Encode(compact))
+	data := buf.Bytes()
+
+	decoder := NewArrayOfNumbersSketchDecoderDecoder[float64](theta.DefaultSeed)
+	for _, numEntries := range []uint32{n + 1, 1000, 1 << 20} {
+		t.Run(fmt.Sprint(numEntries), func(t *testing.T) {
+			modified := bytes.Clone(data)
+			binary.LittleEndian.PutUint32(modified[numEntriesStart:], numEntries)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := decoder.Decode(bytes.NewReader(modified))
+			runtime.ReadMemStats(&after)
+
+			assert.ErrorIs(t, err, io.EOF)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+		})
+	}
 }

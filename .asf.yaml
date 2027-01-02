@@ -18,8 +18,20 @@
 github:
   features:
     issues: true
+  enabled_merge_buttons:
+    squash: true
+    squash_commit_message: PR_TITLE_AND_DESC
+    merge: false
+    rebase: false
   pull_requests:
     del_branch_on_merge: true
+    creation_cap:
+      enabled: true
+      max_open_pull_requests: 3
+      include_drafts: true
+  copilot_code_review:
+    enabled: true
+    review_drafts: false
   rulesets:
     - name: "Default Branch Protection"
       type: branch

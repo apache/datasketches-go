@@ -20,8 +20,10 @@ package tuple
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"testing"
 
@@ -460,5 +462,140 @@ func TestDecoderErrors(t *testing.T) {
 				assert.ErrorIs(t, err, io.ErrUnexpectedEOF, "entry %d: %d hash bytes", i, n)
 			}
 		}
+	})
+}
+
+func TestDecode_MatchesStreamDecoder(t *testing.T) {
+	testCases := []struct {
+		name string
+		n    int
+		opts []UpdateSketchOptionFunc
+	}{
+		{name: "empty", n: 0},
+		{name: "single entry", n: 1},
+		{name: "exact", n: 10},
+		{name: "estimation", n: 1000, opts: []UpdateSketchOptionFunc{WithUpdateSketchLgK(5)}},
+		{name: "non-empty no entries", n: 1, opts: []UpdateSketchOptionFunc{WithUpdateSketchP(0.01)}},
+	}
+	for _, tc := range testCases {
+		sketch, err := NewUpdateSketch[*int32Summary, int32](newInt32Summary, tc.opts...)
+		assert.NoError(t, err)
+		for i := 0; i < tc.n; i++ {
+			assertUpdate(t, sketch.UpdateInt64(int64(i), int32(i)))
+		}
+		compact, err := sketch.Compact(true)
+		assert.NoError(t, err)
+
+		var buf bytes.Buffer
+		encoder := NewEncoder[*int32Summary](&buf, int32SummaryWriter)
+		assert.NoError(t, encoder.Encode(compact))
+		data := buf.Bytes()
+		decoder := NewDecoder[*int32Summary](theta.DefaultSeed, int32SummaryReader)
+
+		t.Run(tc.name+"/valid", func(t *testing.T) {
+			expected, err := decoder.Decode(bytes.NewReader(data))
+			assert.NoError(t, err)
+			decoded, err := Decode(data, theta.DefaultSeed, int32SummaryReader)
+			assert.NoError(t, err)
+			assert.Equal(t, expected, decoded)
+		})
+
+		t.Run(tc.name+"/trailing bytes", func(t *testing.T) {
+			expected, err := decoder.Decode(bytes.NewReader(data))
+			assert.NoError(t, err)
+			decoded, err := Decode(append(bytes.Clone(data), 1, 2, 3), theta.DefaultSeed, int32SummaryReader)
+			assert.NoError(t, err)
+			assert.Equal(t, expected, decoded)
+		})
+
+		t.Run(tc.name+"/truncated", func(t *testing.T) {
+			const entrySize = 8 + 4 // hash + int32 summary
+			entriesStart := len(data) - int(compact.NumRetained())*entrySize
+			for n := range data {
+				_, err := Decode(data[:n], theta.DefaultSeed, int32SummaryReader)
+				if n >= entriesStart && (n-entriesStart)%entrySize >= 8 {
+					assert.Error(t, err, "%d bytes", n)
+					continue
+				}
+				assert.ErrorContains(t, err, fmt.Sprintf("bytes expected, actual %d", n))
+			}
+		})
+
+		if data[0] == 1 {
+			continue
+		}
+		t.Run(tc.name+"/modified header", func(t *testing.T) {
+			for i := 0; i < 8; i++ {
+				for v := 0; v < 256; v++ {
+					modified := bytes.Clone(data)
+					modified[i] = byte(v)
+					expected, expectedErr := decoder.Decode(bytes.NewReader(modified))
+					decoded, err := Decode(modified, theta.DefaultSeed, int32SummaryReader)
+					if errors.Is(expectedErr, io.EOF) || errors.Is(expectedErr, io.ErrUnexpectedEOF) {
+						assert.Error(t, err, "byte %d set to %d", i, v)
+						continue
+					}
+					assert.Equal(t, expectedErr, err, "byte %d set to %d", i, v)
+					assert.Equal(t, expected, decoded, "byte %d set to %d", i, v)
+				}
+			}
+		})
+	}
+}
+
+func TestDecode_NumEntriesValidation(t *testing.T) {
+	const (
+		n               = 10
+		numEntriesStart = 8
+		entriesStart    = 16
+	)
+	sketch, err := NewUpdateSketch[*int32Summary, int32](newInt32Summary)
+	assert.NoError(t, err)
+	for i := 0; i < n; i++ {
+		assert.NoError(t, sketch.UpdateInt64(int64(i), int32(i)))
+	}
+	compact, err := sketch.Compact(true)
+	assert.NoError(t, err)
+
+	t.Run("Too many entries", func(t *testing.T) {
+		var buf bytes.Buffer
+		encoder := NewEncoder[*int32Summary](&buf, int32SummaryWriter)
+		assert.NoError(t, encoder.Encode(compact))
+		data := buf.Bytes()
+
+		maxHashes := uint32(len(data)-entriesStart) / 8
+		for _, numEntries := range []uint32{maxHashes + 1, 1000, math.MaxInt32, math.MaxUint32} {
+			t.Run(fmt.Sprint(numEntries), func(t *testing.T) {
+				modified := bytes.Clone(data)
+				binary.LittleEndian.PutUint32(modified[numEntriesStart:], numEntries)
+				_, err := Decode(modified, theta.DefaultSeed, int32SummaryReader)
+				assert.EqualError(t, err, fmt.Sprintf(
+					"at least %d bytes expected, actual %d", entriesStart+uint64(numEntries)*8, len(data),
+				))
+			})
+		}
+
+		for numEntries := uint32(n + 1); numEntries <= maxHashes; numEntries++ {
+			t.Run(fmt.Sprint(numEntries), func(t *testing.T) {
+				modified := bytes.Clone(data)
+				binary.LittleEndian.PutUint32(modified[numEntriesStart:], numEntries)
+				_, err := Decode(modified, theta.DefaultSeed, int32SummaryReader)
+				assert.ErrorContains(t, err, fmt.Sprintf("bytes expected, actual %d", len(data)))
+			})
+		}
+	})
+
+	t.Run("Zero-byte summaries", func(t *testing.T) {
+		var buf bytes.Buffer
+		encoder := NewEncoder[*int32Summary](&buf, func(io.Writer, *int32Summary) error { return nil })
+		assert.NoError(t, encoder.Encode(compact))
+		data := buf.Bytes()
+		assert.Len(t, data, entriesStart+n*8)
+
+		decoded, err := Decode(data, theta.DefaultSeed, func(io.Reader) (*int32Summary, error) {
+			return newInt32Summary(), nil
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, uint32(n), decoded.NumRetained())
 	})
 }

@@ -271,7 +271,8 @@ func (s *VarOptItemsSketch[T]) update(item T, weight float64, mark bool) error {
 			return err
 		}
 
-		if minWeight < s.tau() {
+		// allow for rounding: the lightest item in H and tau can be equal except for the last bits
+		if minWeight < s.tau()*(1.0-1e-10) {
 			return errors.New("sketch not in valid estimation mode")
 		}
 	}
@@ -902,7 +903,7 @@ func (s *VarOptItemsSketch[T]) decreaseKBy1() error {
 		s.k--
 		s.n-- // will be re-incremented with the update
 
-		s.update(pulledItem, pulledWeight, pulledMark) //nolint:errcheck
+		return s.update(pulledItem, pulledWeight, pulledMark)
 	case s.h == 0 && s.r > 0:
 		// pure reservoir mode, so can simply eject a randomly chosen sample from the reservoir
 		if s.r < 2 {

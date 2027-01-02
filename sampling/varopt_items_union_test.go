@@ -488,6 +488,47 @@ func TestVarOptItemsUnion_Result(t *testing.T) {
 	})
 }
 
+// In these unions the lightest item in H ends up a rounding error below tau.
+func TestVarOptItemsUnion_LightestHItemEqualsTau(t *testing.T) {
+	t.Run("while decreasing k", func(t *testing.T) {
+		union := newWeightedVarOptItemsUnion(t, 6)
+		require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 3, 100, 1, 100, 1, 100)))
+		require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 4, 1, 100, 1, 100, 100)))
+
+		result, err := union.Result()
+		require.NoError(t, err)
+		require.Equal(t, int64(10), result.N())
+		require.InDelta(t, 604.0, totalVarOptItemsWeight(result), varOptItemsUnionEpsilon)
+	})
+
+	t.Run("while updating", func(t *testing.T) {
+		union := newWeightedVarOptItemsUnion(t, 4)
+		require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 3, 1, 100, 1, 1, 100, 100, 1, 1)))
+		require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 4, 1, 100, 1, 1, 1, 1)))
+
+		result, err := union.Result()
+		require.NoError(t, err)
+		require.Equal(t, int64(14), result.N())
+		require.InDelta(t, 410.0, totalVarOptItemsWeight(result), varOptItemsUnionEpsilon)
+	})
+}
+
+func TestVarOptItemsUnion_InvalidEstimationMode(t *testing.T) {
+	union := newWeightedVarOptItemsUnion(t, 6)
+	require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 3, 100, 1, 100, 1, 100)))
+	require.NoError(t, union.Update(newWeightedVarOptItemsSketch(t, 4, 1, 100, 1, 100, 100)))
+	require.Greater(t, union.gadget.h, 0)
+	require.Greater(t, union.gadget.r, 0)
+	require.Greater(t, union.gadget.numMarksInH, uint32(0))
+
+	// make tau clearly larger than the lightest item in H
+	union.gadget.totalWeightR *= 200
+
+	_, err := union.Result()
+	require.ErrorContains(t, err, "sketch not in valid estimation mode")
+	require.ErrorContains(t, union.gadget.Update(1, 1.0), "sketch not in valid estimation mode")
+}
+
 func TestVarOptItemsUnion_String(t *testing.T) {
 	t.Run("empty nil gadget", func(t *testing.T) {
 		union := &VarOptItemsUnion[int]{}
@@ -520,6 +561,23 @@ func newUnweightedLongsVarOptItemsSketch(t *testing.T, k int, n int) *VarOptItem
 		require.NoError(t, sketch.Update(int64(i), 1.0))
 	}
 	return sketch
+}
+
+func newWeightedVarOptItemsSketch(t *testing.T, k uint, weights ...float64) *VarOptItemsSketch[int64] {
+	t.Helper()
+	sketch, err := NewVarOptItemsSketch[int64](k)
+	require.NoError(t, err)
+	for i, weight := range weights {
+		require.NoError(t, sketch.Update(int64(i), weight))
+	}
+	return sketch
+}
+
+func newWeightedVarOptItemsUnion(t *testing.T, maxK uint) *VarOptItemsUnion[int64] {
+	t.Helper()
+	union, err := NewVarOptItemsUnion[int64](maxK)
+	require.NoError(t, err)
+	return union
 }
 
 func compareVarOptItemsUnionsExact[T comparable](t *testing.T, u1, u2 *VarOptItemsUnion[T]) {

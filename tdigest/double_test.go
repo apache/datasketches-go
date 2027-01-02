@@ -1268,7 +1268,9 @@ func TestDouble_QuantileWithHeavyTails(t *testing.T) {
 	})
 
 	t.Run("Total weight above 2^53", func(t *testing.T) {
+		const m = math.MaxFloat64
 		assert.Equal(t, 1.0, quantile(t, 0, 1, []doublePrecisionCentroid{{0.25, 1 << 60}, {0.75, 3}}, 1))
+		assert.Equal(t, m, quantile(t, 0, m, []doublePrecisionCentroid{{m / 2, 1 << 60}, {0.9 * m, 3}}, 1))
 	})
 }
 

@@ -434,7 +434,7 @@ func (d *Double) Quantile(rank float64) (float64, error) {
 	if weight < 1 {
 		return d.min, nil
 	}
-	if weight > float64(d.centroidsWeight)-1.0 {
+	if float64(d.centroidsWeight)-weight < 1.0 {
 		return d.max, nil
 	}
 
